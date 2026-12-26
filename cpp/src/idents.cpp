@@ -126,6 +126,25 @@ Text parse(const json::Value& v, const std::vector<std::string>& fonts) {
         ln.color = upper(c->as_string());
         t.lines.push_back(std::move(ln));
     }
+    // Missing in what was saved before there was one.
+    if (const json::Value* o = v.find("timecode"); o && !o->is_null()) {
+        const std::string where = "timecode";
+        if (!o->is_object()) throw Invalid(where + ": must be an object");
+        auto& tc = t.timecode;
+        const auto flag = [&](const char* key) {
+            const json::Value* b = o->find(key);
+            if (!b || b->type() != json::Value::Type::Bool) throw Invalid(where + ": \"" + key + "\" must be true or false");
+            return b->as_bool();
+        };
+        tc.show = flag("show");
+        tc.background = flag("background");
+        tc.x = field(*o, "x", 0.0, kMaxPos, where);
+        tc.y = field(*o, "y", 0.0, kMaxPos, where);
+        tc.size = field(*o, "size", kMinTimecodeSize, kMaxTimecodeSize, where);
+        const json::Value* c = o->find("color");
+        if (!c || !c->is_string() || !hex_color(c->as_string())) throw Invalid(where + ": \"color\" must be #RRGGBB");
+        tc.color = upper(c->as_string());
+    }
     return t;
 }
 
@@ -137,7 +156,10 @@ std::string to_json(const Text& t) {
                      .add("color", l.color).str();
     }
     lines += "]";
-    return json::Object().add("font", t.font).add_raw("lines", lines).str();
+    const auto& tc = t.timecode;
+    const std::string timecode = json::Object().add("show", tc.show).add("background", tc.background).add("x", tc.x, 4)
+                                     .add("y", tc.y, 4).add("size", tc.size, 4).add("color", tc.color).str();
+    return json::Object().add("font", t.font).add_raw("lines", lines).add_raw("timecode", timecode).str();
 }
 
 bool Offsets::active() const {

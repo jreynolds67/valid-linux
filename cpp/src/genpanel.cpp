@@ -87,7 +87,8 @@ std::string Panel::state_json() const {
     json::Object limits;
     limits.add("max_lines", static_cast<long long>(idents::kMaxLines))
         .add("max_text_bytes", static_cast<long long>(idents::kMaxTextBytes))
-        .add("min_size", idents::kMinSize, 3).add("max_size", idents::kMaxSize, 3).add("max_pos", idents::kMaxPos, 3);
+        .add("min_size", idents::kMinSize, 3).add("max_size", idents::kMaxSize, 3).add("max_pos", idents::kMaxPos, 3)
+        .add("min_timecode_size", idents::kMinTimecodeSize, 3).add("max_timecode_size", idents::kMaxTimecodeSize, 3);
     json::Object extra;
     extra.add_raw("fonts", json_list(fonts_)).add("warning", warning_.empty() ? refused_ : warning_)
         .add_raw("limits", limits.str())

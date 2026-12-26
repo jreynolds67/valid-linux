@@ -116,6 +116,7 @@ add_library(valid_gen
   src/gen/background.cpp
   src/gen/clock.cpp
   src/gen/text.cpp
+  src/gen/timecode_burn.cpp
   src/gen/generator.cpp
   src/gen/file_output.cpp
   src/gen/cli.cpp

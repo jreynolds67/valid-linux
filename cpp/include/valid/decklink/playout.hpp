@@ -148,8 +148,9 @@ private:
     // Timecode of frame k, by the same clock as the codes.
     timecode::Timecode timecode_of(std::int64_t k);
     void switch_timecode(bool on);
+    void draw_burn(const gen::TimecodeBurn& b, const timecode::Timecode& t);
     timecode::Counter timecode_{60000, 1001};
-    std::int64_t local_offset_s_ = 0;
+    std::int64_t local_offset_s_ = 0, local_offset_k_ = -1;   // read at picture ..k_
     bool timecode_on_ = false;        // what the card was last told
     std::optional<std::chrono::steady_clock::time_point> timecode_again_at_;
     void note_rtp(std::int64_t k, std::uint32_t rtp);   // card thread

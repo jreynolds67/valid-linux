@@ -33,7 +33,25 @@ struct GeneratorOutput::Program {
     // are the same (an offset or tone change): rendering them is most of a
     // build.
     std::shared_ptr<const std::vector<Patch>> phases;
+    // The burned-in timecode's digits, packed: [cell][digit].
+    std::vector<std::vector<std::vector<std::uint8_t>>> burn;
+    void pack_burn();
 };
+
+void GeneratorOutput::Program::pack_burn() {
+    const auto* b = gen.timecode_burn();
+    if (!b) return;
+    burn.resize(b->cells().size());
+    for (std::size_t c = 0; c < burn.size(); ++c) {
+        const int groups = b->cells()[c].width / 6;
+        burn[c].resize(10);
+        for (int f = 0; f < 10; ++f) {
+            auto& out = burn[c][std::size_t(f)];
+            out.resize(std::size_t(groups) * 16 * std::size_t(b->height()));
+            pack_region(b->face(c, f), 0, b->height(), 0, groups, out.data(), long(groups) * 16, 0, 0);
+        }
+    }
+}
 
 // prev's patches fit p unchanged: same clock, same epoch alignment, and the
 // same base under every patch.
@@ -64,6 +82,7 @@ std::shared_ptr<GeneratorOutput::Program> GeneratorOutput::build(const gen::Gene
     const int groups = int(p->row_bytes / 16);
     p->base.resize(std::size_t(p->row_bytes) * H);
     pack_rows(g.base(), 0, H, p->base.data(), p->row_bytes);
+    p->pack_burn();
 
     // One patch per frame of the repeat (three turns with the BLITS ring
     // map): what the clock and the crosshair cover in it.
@@ -171,6 +190,7 @@ std::unique_ptr<Output> GeneratorOutput::open() {
     timecode_on_ = false;   // as every output starts
     timecode_again_at_.reset();
     timecode_.restart();
+    local_offset_k_ = -1;
     return out;
 }
 
@@ -258,11 +278,13 @@ void GeneratorOutput::schedule(std::int64_t k) {
     dirty_g0_ = patch.g0;
     dirty_g1_ = patch.g1;
     const bool tc_on = gg.config().timecode;
-    if (gg.config().show_qr || tc_on) sync_time(k);
+    const auto* burn = gg.timecode_burn();
+    if (gg.config().show_qr || tc_on || burn) sync_time(k);
     draw_qr(k);
     timecode::Timecode tc;
-    if (tc_on) tc = timecode_of(k);
+    if (tc_on || burn) tc = timecode_of(k);
     switch_timecode(tc_on);
+    if (burn) draw_burn(*burn, tc);
     bool taken = true;
     try {
         out_->schedule_frame(frame_.data(), rb, k, tc_on ? &tc : nullptr);
@@ -366,8 +388,23 @@ void GeneratorOutput::sync_time(std::int64_t k) {
 timecode::Timecode GeneratorOutput::timecode_of(std::int64_t k) {
     const auto at = qr_frame0_ + static_cast<std::int64_t>(
         std::llround(static_cast<long double>(k) * 1e9L * mode_.fps_den / mode_.fps_num));
-    if (k == synced_checked_k_ || !timecode_on_) local_offset_s_ = opt_.local_offset_s(at);
+    if (local_offset_k_ < 0 || k - local_offset_k_ >= 60) {   // once a second
+        local_offset_s_ = opt_.local_offset_s(at);
+        local_offset_k_ = k;
+    }
     return timecode_.at(k, at, local_offset_s_);
+}
+
+void GeneratorOutput::draw_burn(const gen::TimecodeBurn& b, const timecode::Timecode& t) {
+    const long rb = active_->row_bytes;
+    for (std::size_t c = 0; c < b.cells().size(); ++c) {
+        const auto& cell = b.cells()[c];
+        const auto& bytes = active_->burn[c][std::size_t(gen::TimecodeBurn::digit_of(t, c))];
+        const std::size_t w = std::size_t(cell.width / 6) * 16;
+        for (int y = 0; y < b.height(); ++y)
+            std::memcpy(frame_.data() + std::size_t(rb) * (b.y() + y) + std::size_t(cell.x / 6) * 16,
+                        bytes.data() + w * std::size_t(y), w);
+    }
 }
 
 void GeneratorOutput::switch_timecode(bool on) {

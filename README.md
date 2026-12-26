@@ -244,6 +244,14 @@ behind the clock. At 59.94p two pictures share a frame number, VITC1 on the firs
 VITC2 on the second (ST 12-2). The page's switch lasts until VALID restarts. Not
 yet tried on a real card.
 
+Generator › Text › Timecode shows the same time in the picture (a font must be
+chosen). It is dragged and sized as the text lines, on a black box or with only an
+outline, and is saved with them. The generator keeps it at least 1.9 ring radii
+from the clock's centre and off the QR code: the reader compares each flash with
+the picture round the clock, and digits there moved readings by up to 2 ms. At
+59.94p two pictures show the same frame number, as in the ancillary data. Files
+made by `valid generate` have none, since they have no time of day.
+
 `mode` is the format to start with. When the source changes its format and the
 card is given the new stream description, the input follows by itself. When it
 is not, the page says FORMAT_MISMATCH: route the source again

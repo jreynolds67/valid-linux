@@ -148,6 +148,17 @@ int main() {
     expect(throws_with("{\"lines\":[{\"text\":\"\xC0\xAF\",\"x\":0,\"y\":0,\"size\":0.05,\"color\":\"#FFFFFF\"}]}", fonts, "printable"),
            "overlong UTF-8 refused");
 
+    expect(!t.timecode.show && t.timecode.background, "no timecode in the document: hidden");
+    const std::string tc = R"({"lines":[],"timecode":{"show":true,"background":false,"x":0.4,"y":0.1,"size":0.08,"color":"#00ff00"}})";
+    const idents::Text timed = idents::parse(json::parse(tc), fonts);
+    expect(timed.timecode.show && !timed.timecode.background && timed.timecode.x == 0.4 && timed.timecode.color == "#00FF00" &&
+               idents::to_json(idents::parse(json::parse(idents::to_json(timed)), fonts)) == idents::to_json(timed),
+           "timecode: parsed, and the same after a round trip");
+    expect(throws_with(R"({"lines":[],"timecode":{"show":true,"background":false,"x":0.4,"y":0.1,"size":0.2,"color":"#00FF00"}})", fonts,
+                       "timecode: \"size\""), "timecode size out of range refused");
+    expect(throws_with(R"({"lines":[],"timecode":{"show":1,"background":false,"x":0.4,"y":0.1,"size":0.08,"color":"#00FF00"}})", fonts,
+                       "timecode: \"show\""), "timecode switch that is no true or false refused");
+
     const std::string saved = (dir / "state" / "text.json").string();
     expect(idents::load(saved, fonts).lines.size() == idents::defaults().lines.size(), "load: missing file -> defaults");
     idents::save(saved, t);
@@ -167,6 +178,10 @@ int main() {
         gc.text = g;
         const auto back2 = genbridge::text_of(gc, (dir / "fonts").string());
         expect(idents::to_json(back2) == idents::to_json(t), "text_of(to_gen(t)) == t, font by name");
+        const auto tg = genbridge::to_gen(timed);
+        expect(tg.size() == 1 && tg[0].timecode && !tg[0].background, "to_gen: the timecode, when shown");
+        gc.text = tg;
+        expect(idents::to_json(genbridge::text_of(gc, "")) == idents::to_json(timed), "text_of(to_gen(timecode)) is the same");
         gc.font_path = "/somewhere/else/Test.ttf";
         expect(genbridge::text_of(gc, (dir / "fonts").string()).font.empty(), "font outside the fonts folder -> none");
         gen::AudioConfig ac;
