@@ -20,6 +20,7 @@
 
 #include "valid/json.hpp"
 #include "valid/password.hpp"
+#include "valid/timecode.hpp"
 #include "valid/web.hpp"
 
 #include <cctype>
@@ -113,9 +114,9 @@ bool read_until(sock_t s, std::string& acc, const std::string& needle) {
 
 
 // A request with a body, as a browser's fetch() would send it.
-std::string post(int port, const std::string& path, const std::string& body, const std::string& headers) {
+std::string post(int port, const std::string& path, const std::string& body, const std::string& headers, const char* method = "POST") {
     sock_t s = connect_to(port);
-    send_all(s, "POST " + path + " HTTP/1.1\r\n" + headers + "Content-Length: " + std::to_string(body.size()) +
+    send_all(s, std::string(method) + " " + path + " HTTP/1.1\r\n" + headers + "Content-Length: " + std::to_string(body.size()) +
                     "\r\n\r\n" + body);
     std::string out;
     char buf[4096];
@@ -692,6 +693,7 @@ int main() {
         go.port = 0;
         go.generator = true;
         go.generator_password_file = (dir / "pw.json").string();
+        go.clock_file = (dir / "clock.json").string();
         const std::string probe = "/api/generator/qr", show = R"({"show":true})", unlock = "/api/generator/unlock", setpw = "/api/generator/password";
         auto token_of = [](const std::string& resp) { return json::parse(body_of(resp)).string("token").value_or(""); };
         std::string bearer;
@@ -713,6 +715,26 @@ int main() {
             bearer = "Authorization: Bearer " + token_of(r1) + "\r\n";
             expect(status_code(r1) == 200 && token_of(r1).size() == 48, "first password set, browser unlocked");
             expect(status_code(post(gp, probe, show, h + bearer)) == 202, "generator: unlocked");
+            // The Clock tab: open to read, not to change.
+            const std::string clk_url = "/api/clock", jam = R"({"timecode_jam_time":"04:00"})", servers = R"({"ntp_server":"","fallback_server":""})";
+            expect(get(gp, clk_url).find("\"timecode_jam_time\":\"00:00\"") != std::string::npos, "clock: read without the password");
+            for (const auto& b : {jam, servers})
+                expect(status_code(post(gp, clk_url, b, h, "PUT")) == 401, "clock: a change needs the password");
+            expect(status_code(post(gp, clk_url, "", h, "DELETE")) == 401, "clock: so does going back to the config's servers");
+            expect(!std::filesystem::exists(go.clock_file) && timecode::process_jam() == 0, "clock: nothing changed without it");
+            expect(status_code(post(gp, clk_url, jam, h + bearer, "PUT")) == 200 && timecode::process_jam() == 240, "clock: jam time set");
+            expect(status_code(post(gp, clk_url, R"({"timecode_jam_time":"4:00"})", h + bearer, "PUT")) == 400 &&
+                       status_code(post(gp, clk_url, "{}", h + bearer, "PUT")) == 400 && timecode::process_jam() == 240,
+                   "clock: a bad time or nothing at all -> 400");
+            const auto kept = [&] { return json::parse_file(go.clock_file); };
+            expect(kept().string("timecode_jam_time") == "04:00" && !kept().string("ntp_server"), "clock: saved, the servers stay the config's");
+            expect(status_code(post(gp, clk_url, servers, h + bearer, "PUT")) == 200 && kept().string("timecode_jam_time") == "04:00" &&
+                       kept().string("ntp_server") == "",
+                   "clock: saving the servers keeps the jam time");
+            expect(status_code(post(gp, clk_url, "", h + bearer, "DELETE")) == 200 && kept().string("timecode_jam_time") == "04:00" &&
+                       !kept().string("ntp_server"),
+                   "clock: and so does resetting them");
+            timecode::set_process_jam(0);
             expect(status_code(post(gp, setpw, R"({"password":"other"})", h)) == 401, "changing needs the current password");
             std::ifstream f(go.generator_password_file);
             const std::string saved((std::istreambuf_iterator<char>(f)), {});

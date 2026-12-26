@@ -10,6 +10,7 @@
 #include <cmath>
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <thread>
 
 using namespace valid;
@@ -113,6 +114,60 @@ static void count() {
         Counter c(30000, 1001);
         CHECK(c.at(0, day + 5 * 3600 * kNs, -5 * 3600).text() == "00:00:00;00");
         CHECK(c.at(0, day, -5 * 3600).text() == "19:00:00;02");   // drop-frame gains 2.6 pictures a day
+    }
+    // The daily jam at another time of the day.
+    for (int num : {24000, 30000, 60000})
+        for (int m = 0; m < 1440; ++m) {
+            const auto t = label(timecode::minute_number(m, num, 1001), num, 1001);
+            CHECK(t.hours * 60 + t.minutes == m && t.seconds == 0 && t.frames == (t.drop && m % 10 ? t.nominal / 15 : 0));
+        }
+    CHECK(timecode::parse_jam_time("04:00") == 240 && timecode::parse_jam_time("23:59") == 1439);
+    for (const char* bad : {"", "4:00", "24:00", "04:60", "04-00", "aa:00", "04:000"}) {
+        bool threw = false;
+        try { timecode::parse_jam_time(bad); } catch (const std::invalid_argument&) { threw = true; }
+        CHECK(threw);
+    }
+    {
+        // From one jam to the next: one count, over midnight, set at the jam alone.
+        const std::int64_t jam = (20000 * 86400LL + 4 * 3600) * kNs;
+        Counter c(30000, 1001, 240);
+        CHECK(c.at(0, jam, 0).text() == "04:00:00;00");
+        const std::int64_t last = 86400LL * 30000 / 1001;   // 2589410, the last picture before the next jam
+        bool steady = true;
+        for (std::int64_t k = 1; k <= last; k += 997)
+            steady = steady && c.at(k, leaves(jam, k, 30000), 0) == label(4 * 107892 + k, 30000, 1001);
+        CHECK(steady && c.times_set() == 1);
+        CHECK(c.at(last, leaves(jam, last, 30000), 0).text() == "04:00:00;02");   // gained since the last jam
+        CHECK(c.at(last + 1, leaves(jam, last + 1, 30000), 0).text() == "04:00:00;00" && c.times_set() == 2);
+        // Started in between, it has the same count as one that ran on.
+        for (std::int64_t k : {5000LL, 1300000LL, 2589000LL})
+            CHECK(Counter(30000, 1001, 240).at(k, leaves(jam, k, 30000), 0) == label(4 * 107892 + k, 30000, 1001));
+    }
+    // Summer time begins at 2:00 (22 h after the jam) and ends at 2:00: the hour
+    // changes at once and nothing else, and the jam at 4:00 local is kept.
+    for (int turn : {1, -1}) {
+        const std::int64_t jam = (20000 * 86400LL + 4 * 3600) * kNs;
+        const std::int64_t before = 22LL * 107892, after = before + 1;
+        Counter c(30000, 1001, 240);
+        c.at(0, jam, 0);
+        const auto a = c.at(before, leaves(jam, before, 30000), 0), b = c.at(after, leaves(jam, after, 30000), turn * 3600);
+        CHECK(a.text() == "02:00:00;00" && b.text() == (turn > 0 ? "03:00:00;01" : "01:00:00;01"));
+        CHECK(c.times_set() == 2);
+        const std::int64_t next = (24 - turn) * 3600LL * 30000 / 1001 + 1;   // the first after 4:00 by the new time
+        CHECK(c.at(next, leaves(jam, next, 30000), turn * 3600).text().substr(0, 9) == "04:00:00;" && c.times_set() == 3);
+    }
+    {
+        // Another jam time while it runs: counted from that one at the next picture.
+        const std::int64_t t0 = (20000 * 86400LL + 3 * 3600) * kNs;
+        Counter c(30000, 1001);
+        c.at(0, t0, 0);
+        c.set_jam(0);
+        c.at(1, leaves(t0, 1, 30000), 0);
+        CHECK(c.times_set() == 1);
+        c.set_jam(240);
+        const auto moved = c.at(2, leaves(t0, 2, 30000), 0);
+        CHECK(c.times_set() == 2 && moved == Counter(30000, 1001, 240).at(2, leaves(t0, 2, 30000), 0));
+        CHECK(moved.frames == 4 || moved.frames == 5);   // 23 h after its jam: 2.5 pictures gained
     }
     const auto off = timecode::local_offset_s(noon);
     CHECK(off % 900 == 0 && off >= -12 * 3600 && off <= 14 * 3600);

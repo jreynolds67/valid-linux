@@ -367,6 +367,7 @@ timecode::Timecode GeneratorOutput::timecode_of(std::int64_t k) {
     const auto at = qr_frame0_ + static_cast<std::int64_t>(
         std::llround(static_cast<long double>(k) * 1e9L * mode_.fps_den / mode_.fps_num));
     if (k == synced_checked_k_ || !timecode_on_) local_offset_s_ = opt_.local_offset_s(at);
+    timecode_.set_jam(timecode::process_jam());
     return timecode_.at(k, at, local_offset_s_);
 }
 
