@@ -34,6 +34,9 @@ struct MockCard::State {
     std::optional<MockIp> ip;
     // windows_restart()
     bool unconnected = false, out_off = false;
+    bool timecode_on = false;
+    int refuse_timecode = 0;
+    std::map<std::int64_t, timecode::Timecode> timecodes;
     int refuse_input = 0, refuse_output = 0;
     Routes again;
 
@@ -507,7 +510,14 @@ public:
         return true;
     }
 
-    void schedule_frame(const std::uint8_t* v210, long row_bytes, std::int64_t k) override {
+    bool send_timecode(bool on) override {
+        std::lock_guard<std::mutex> lk(s_->m);
+        s_->timecode_on = on && s_->refuse_timecode == 0;
+        if (on && s_->refuse_timecode > 0) --s_->refuse_timecode;
+        return s_->timecode_on == on;
+    }
+
+    void schedule_frame(const std::uint8_t* v210, long row_bytes, std::int64_t k, const timecode::Timecode* tc) override {
         std::lock_guard<std::mutex> lk(s_->m);
         if (!s_->out_enabled) throw CardError("mock: output not enabled");
         const long rb = v210_row_bytes(s_->out_mode.width);
@@ -519,6 +529,7 @@ public:
         }
         buf.assign(v210, v210 + std::size_t(rb) * s_->out_mode.height);
         s_->frames[k] = std::move(buf);
+        if (tc && s_->timecode_on) s_->timecodes[k] = *tc;
         s_->cv.notify_all();
     }
 
@@ -617,6 +628,16 @@ std::shared_ptr<Card> mock_tap(std::shared_ptr<MockCard> card, int delay_frames,
     return std::make_shared<MockTap>(std::move(card), std::move(s), delay_frames, std::lround(audio_delay_ms * 48.0), handover);
 }
 std::unique_ptr<Output> MockCard::open_output() { return std::make_unique<MockOutput>(s_); }
+
+std::map<std::int64_t, timecode::Timecode> MockCard::timecodes() const {
+    std::lock_guard<std::mutex> lk(s_->m);
+    return s_->timecodes;
+}
+
+void MockCard::refuse_timecode(int n) {
+    std::lock_guard<std::mutex> lk(s_->m);
+    s_->refuse_timecode = n;
+}
 
 void MockCard::pull_cable(bool pulled) {
     std::lock_guard<std::mutex> lk(s_->m);

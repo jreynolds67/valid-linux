@@ -704,7 +704,7 @@ int main() {
             expect(get(gp, "/api/generator").find(R"("mode":"password","password_set":false,"allowed":false)") != std::string::npos,
                    "generator: locked before a password is chosen");
             for (const char* p : {"/api/generator", "/api/generator/offsets", "/api/generator/tones", "/api/generator/voice",
-                                  "/api/generator/qr", "/api/generator/picture"})
+                                  "/api/generator/qr", "/api/generator/timecode", "/api/generator/picture"})
                 expect(status_code(post(gp, p, "{}", h)) == 401, std::string("generator: locked: ") + p);
             expect(status_code(post(gp, unlock, R"({"password":""})", h)) == 409, "generator: nothing to unlock with yet");
             expect(status_code(post(gp, setpw, R"({"password":"hunter2"})", remote)) == 403, "first password only on the appliance");

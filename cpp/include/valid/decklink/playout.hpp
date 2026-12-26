@@ -53,6 +53,8 @@ struct PlayoutOptions {
     // those, on PTP (the DeckLink IP HD Optical does not).
     std::function<std::int64_t()> utc_now;
     std::function<utc::Quality()> utc_quality;
+    // Local time less UTC, for the timecode; default timecode::local_offset_s.
+    std::function<std::int64_t(std::int64_t)> local_offset_s;
 };
 
 class GeneratorOutput final : public gen::LiveGenerator {
@@ -74,6 +76,8 @@ public:
                      const std::array<double, gen::kChannels>& carrier_shift_samples) override;
     void set_tones(const std::array<gen::ToneRole, gen::kChannels>& tones) override;
     void set_show_qr(bool show) override;
+    bool can_timecode() const override { return true; }
+    void set_timecode(bool on) override;
     void set_picture(gen::CircleMode circle, bool edge_markers) override;
     void set_voice(const gen::VoiceConfig& voice) override;
     void set_text(const std::string& font_path, const std::vector<gen::TextLine>& lines, bool default_idents) override;
@@ -88,6 +92,7 @@ public:
         std::string error;       // the output has stopped on this; it is started again until it runs
         long long refused = 0;   // pictures the card did not take, one here and there: its last one stays on
         bool stream_off = false; // it runs, but the card refused to switch its stream on: tried again
+        bool timecode_refused = false;   // wanted, but the card does not send it: tried again
         long long reopens = 0;   // times it was started again
         std::string reopen_reason;   // the last time's
         // The QR beacon's T: from the card's output RTP timestamps (PTP),
@@ -139,6 +144,14 @@ private:
     std::int64_t next_k_ = 0;
     // QR beacon: drawn on a copy of the program's base, packed over the box.
     void draw_qr(std::int64_t k);
+    void sync_time(std::int64_t k);   // qr_frame0_ and qr_status_, once a second
+    // Timecode of frame k, by the same clock as the codes.
+    timecode::Timecode timecode_of(std::int64_t k);
+    void switch_timecode(bool on);
+    timecode::Counter timecode_{60000, 1001};
+    std::int64_t local_offset_s_ = 0;
+    bool timecode_on_ = false;        // what the card was last told
+    std::optional<std::chrono::steady_clock::time_point> timecode_again_at_;
     void note_rtp(std::int64_t k, std::uint32_t rtp);   // card thread
     void note_done(std::int64_t k);                     // card thread: frame k was played
     static constexpr std::int64_t kPtpStaleNs = 2'000'000'000;   // RTP stamps stopped: back to NTP

@@ -35,6 +35,9 @@ struct GeneratorConfig {
     // The MatchBox-style QR beacon, top left (qr_beacon.hpp). Drawn by the
     // output engines over the frames, since it follows wall-clock time.
     bool show_qr = true;
+    // Time-of-day timecode beside the picture (valid/timecode.hpp). Only a
+    // card's output can carry it. Off: nothing more is sent than without it.
+    bool timecode = false;
 };
 
 // The edge dashes: period and dash length in pixels, the same on all four

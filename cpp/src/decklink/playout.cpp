@@ -130,6 +130,8 @@ GeneratorOutput::GeneratorOutput(const gen::GeneratorConfig& cfg, PlayoutOptions
     const int most = int(kMaxPrerollS * mode_.fps());
     opt_.preroll_frames = std::max({1, std::min(opt_.preroll_frames, most), out_->min_preroll()});
     if (!opt_.utc_now) opt_.utc_now = utc::system_ns;
+    if (!opt_.local_offset_s) opt_.local_offset_s = timecode::local_offset_s;
+    timecode_ = timecode::Counter(mode_.fps_num, mode_.fps_den);
     if (!opt_.utc_quality) opt_.utc_quality = [] { return utc::Quality{}; };
     qr_ = std::make_unique<gen::QrBeacon>(cfg.format, cfg.lead_in_frames);
     {
@@ -166,6 +168,9 @@ std::unique_ptr<Output> GeneratorOutput::open() {
     out->set_send_mode(opt_.send);
     out->enable(mode_, gen::kChannels);
     switch_on(*out);
+    timecode_on_ = false;   // as every output starts
+    timecode_again_at_.reset();
+    timecode_.restart();
     return out;
 }
 
@@ -252,10 +257,15 @@ void GeneratorOutput::schedule(std::int64_t k) {
     dirty_y1_ = patch.y1;
     dirty_g0_ = patch.g0;
     dirty_g1_ = patch.g1;
+    const bool tc_on = gg.config().timecode;
+    if (gg.config().show_qr || tc_on) sync_time(k);
     draw_qr(k);
+    timecode::Timecode tc;
+    if (tc_on) tc = timecode_of(k);
+    switch_timecode(tc_on);
     bool taken = true;
     try {
-        out_->schedule_frame(frame_.data(), rb, k);
+        out_->schedule_frame(frame_.data(), rb, k, tc_on ? &tc : nullptr);
         refused_in_a_row_ = 0;
     } catch (const CardError&) {
         // The card keeps its last picture on for that long, and the sound goes
@@ -326,6 +336,51 @@ std::optional<std::int64_t> GeneratorOutput::frame0_utc() {
     return best;
 }
 
+void GeneratorOutput::sync_time(std::int64_t k) {
+    if (k - synced_checked_k_ < 60) return;
+    // Once a second: PTP from the card's RTP stamps while they keep
+    // coming, else the process clock (NTP).
+    const std::int64_t seen = ptp_seen_ns_.load();
+    qr_ptp_ = seen != 0 && opt_.utc_now() - seen < kPtpStaleNs;
+    if (qr_ptp_) {
+        qr_frame0_ = ptp_frame0_.load();
+        qr_streamed_ = false;
+        qr_status_ = gen::qr_clock_status({utc::Quality::Kind::Ptp, std::nullopt});
+    } else {
+        if (const auto f0 = frame0_utc()) {
+            if (!qr_streamed_ || std::llabs(*f0 - qr_frame0_) > kUtcSlackNs) qr_frame0_ = *f0;
+            qr_streamed_ = true;
+        } else {
+            const std::int64_t followed = clk_frame0_.load();
+            qr_frame0_ = followed != 0 ? followed : utc_frame0_;
+            qr_streamed_ = false;
+        }
+        qr_status_ = gen::qr_clock_status(opt_.utc_quality());
+    }
+    synced_checked_k_ = k;
+    std::lock_guard<std::mutex> lk(m_);
+    stats_.qr_time_ptp = qr_ptp_;
+    stats_.qr_utc_frame0_ns = qr_frame0_;
+}
+
+timecode::Timecode GeneratorOutput::timecode_of(std::int64_t k) {
+    const auto at = qr_frame0_ + static_cast<std::int64_t>(
+        std::llround(static_cast<long double>(k) * 1e9L * mode_.fps_den / mode_.fps_num));
+    if (k == synced_checked_k_ || !timecode_on_) local_offset_s_ = opt_.local_offset_s(at);
+    return timecode_.at(k, at, local_offset_s_);
+}
+
+void GeneratorOutput::switch_timecode(bool on) {
+    const auto now = std::chrono::steady_clock::now();
+    if (on == timecode_on_ && !(timecode_again_at_ && now >= *timecode_again_at_)) return;
+    timecode_on_ = on;
+    const bool refused = !out_->send_timecode(on) && on;
+    timecode_again_at_.reset();
+    if (refused) timecode_again_at_ = now + kSwitchOnEvery;
+    std::lock_guard<std::mutex> lk(m_);
+    stats_.timecode_refused = refused;
+}
+
 void GeneratorOutput::draw_qr(std::int64_t k) {
     const long rb = active_->row_bytes;
     const long pb = long(qr_g1_ - qr_g0_) * 16;
@@ -337,31 +392,6 @@ void GeneratorOutput::draw_qr(std::int64_t k) {
             }
         qr_shown_ = false;
         return;
-    }
-    if (k - synced_checked_k_ >= 60) {
-        // Once a second: PTP from the card's RTP stamps while they keep
-        // coming, else the process clock (NTP).
-        const std::int64_t seen = ptp_seen_ns_.load();
-        qr_ptp_ = seen != 0 && opt_.utc_now() - seen < kPtpStaleNs;
-        if (qr_ptp_) {
-            qr_frame0_ = ptp_frame0_.load();
-            qr_streamed_ = false;
-            qr_status_ = gen::qr_clock_status({utc::Quality::Kind::Ptp, std::nullopt});
-        } else {
-            if (const auto f0 = frame0_utc()) {
-                if (!qr_streamed_ || std::llabs(*f0 - qr_frame0_) > kUtcSlackNs) qr_frame0_ = *f0;
-                qr_streamed_ = true;
-            } else {
-                const std::int64_t followed = clk_frame0_.load();
-                qr_frame0_ = followed != 0 ? followed : utc_frame0_;
-                qr_streamed_ = false;
-            }
-            qr_status_ = gen::qr_clock_status(opt_.utc_quality());
-        }
-        synced_checked_k_ = k;
-        std::lock_guard<std::mutex> lk(m_);
-        stats_.qr_time_ptp = qr_ptp_;
-        stats_.qr_utc_frame0_ns = qr_frame0_;
     }
     const qr::Symbol& sym = qr_->symbol(k, qr_frame0_, qr_status_);
     // symbol() returns the same object; re-pack only when its content changed.
@@ -499,6 +529,16 @@ void GeneratorOutput::set_show_qr(bool show) {
         c = requested_;
     }
     c.show_qr = show;
+    request(c);
+}
+
+void GeneratorOutput::set_timecode(bool on) {
+    gen::GeneratorConfig c;
+    {
+        std::lock_guard<std::mutex> lk(m_);
+        c = requested_;
+    }
+    c.timecode = on;
     request(c);
 }
 

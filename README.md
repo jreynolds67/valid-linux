@@ -202,6 +202,7 @@ The rest, with their defaults:
 | `level_dbfs` (generator) | -20 | Tone level, -30 to -12 dBFS. |
 | `offset_ms`, `channel_offsets_ms` (generator) | 0 | Delay for all channels and extra ones by channel (`{"3": 12.5}`), up to ±6000 ms together. |
 | `default_idents`, `show_qr` (generator) | true | The built-in text lines (they need `font`) and the QR code. |
+| `timecode` (`output` only) | false | Time-of-day timecode in the output's ancillary data (ST 2110-40, or SDI VANC); see below. |
 | `input.max_frames` (loopback) | 0 | Stop after so many frames; 0: never. For tests. |
 | `mock_delay_frames`, `mock_audio_delay_ms` | 0 | Second input on device `"mock"` only: its picture and sound this late. |
 | `mock_st2110` | false | Device `"mock"` only: it acts as an ST 2110 card. `true`, or an object with `ptp_locked`, `margin_ns`, `grandmaster`, `channel_order`, `ptime_ms` and `audio_sdp_files`. |
@@ -232,6 +233,16 @@ keeps what each input was last connected to in `input_routes.json` next to the
 config, and connects it again if the card has nothing there. An input set to
 NC before a restart of Windows is therefore connected again too.
 `"startup": {"routes_file": ""}` turns that off (docs/FINDINGS.md 6.23).
+
+`"timecode": true` in `output`, or Generator › Picture › Send timecode on the
+page, sends the time of day as SMPTE timecode in the ancillary data: on an
+ST 2110 card its ancillary stream (ST 2110-40) is switched on for it, and left
+alone otherwise. The time is that of the QR code's clock, in the PC's time zone,
+counted in pictures since local midnight and set again there. It is drop-frame
+at 29.97 and 59.94; at 23.98 there is no drop-frame, so it falls 3.6 s an hour
+behind the clock. At 59.94p two pictures share a frame number, VITC1 on the first and
+VITC2 on the second (ST 12-2). The page's switch lasts until VALID restarts. Not
+yet tried on a real card.
 
 `mode` is the format to start with. When the source changes its format and the
 card is given the new stream description, the input follows by itself. When it

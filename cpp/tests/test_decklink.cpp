@@ -579,9 +579,9 @@ struct RefusingCard final : decklink::Card {
         std::unique_ptr<decklink::Output> o;
         explicit Out(RefusingCard& r) : c(r), o(r.card->open_output()) { ++c.opened; }
         void enable(const decklink::Mode& m, int ch) override { o->enable(m, ch); }
-        void schedule_frame(const std::uint8_t* v, long rb, std::int64_t k) override {
+        void schedule_frame(const std::uint8_t* v, long rb, std::int64_t k, const timecode::Timecode* tc) override {
             if (c.refuse > 0) { --c.refuse; throw decklink::CardError("ScheduleVideoFrame refused"); }
-            o->schedule_frame(v, rb, k);
+            o->schedule_frame(v, rb, k, tc);
         }
         void schedule_audio(const std::int32_t* s, long n, std::int64_t at) override { o->schedule_audio(s, n, at); }
         void start(std::int64_t k) override { o->start(k); }

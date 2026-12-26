@@ -886,6 +886,11 @@
         <h3 class="gen-sub">QR code <span class="meta" id="qr-live"></span></h3>
         <div class="gen-actions" style="margin-top:0"><label class="qr-show" data-help="pic_qr"><input type="checkbox" id="qr-show"> Show QR</label></div>
         <div id="qr-msg" class="ctl-note"></div>
+        <div id="tc-box" hidden>
+        <h3 class="gen-sub">Timecode <span class="meta" id="tc-live"></span></h3>
+        <div class="gen-actions" style="margin-top:0"><label class="qr-show" data-help="gen_timecode"><input type="checkbox" id="tc-on"> Send timecode</label></div>
+        <div id="tc-msg" class="ctl-note"></div>
+        </div>
       </section>
       </div>
     </section>
@@ -1093,6 +1098,7 @@ function draw(s) {
   const out = s.output || {};
   const outBad = out.error ? `The generator output has stopped and is being started again: ${out.error}`
     : out.stream_off ? "Nothing leaves the generator output: the card refused to switch its stream on. It is tried again every few seconds."
+    : out.timecode_refused ? "The generator output runs, but the card does not send its timecode. It is tried again every few seconds."
     : out.early_start ? "The generator output may send its pictures one frame early. Restart VALID." : "";
   $("b-output").textContent = outBad;
   $("b-output").classList.toggle("show", !!outBad);
@@ -2046,7 +2052,7 @@ function genApplyServer(st, force) {
   }
   gen.lastSaved = { font: st.font, lines: st.lines };
   genEnsureFont(gen.draft.font);
-  genFonts(); genDraw(); genStatus(); offFromServer(false); toneFromServer(false); voiceFromServer(false); qrFromServer(); picFromServer();
+  genFonts(); genDraw(); genStatus(); offFromServer(false); toneFromServer(false); voiceFromServer(false); qrFromServer(); tcFromServer(); picFromServer();
 }
 
 async function loadGenerator() {
@@ -2444,6 +2450,23 @@ $("qr-show").addEventListener("change", async () => {
   delete box.dataset.sending;
   if (!d) { m.textContent = $("gen-msg").textContent; m.className = "ctl-note err"; box.checked = !box.checked; return; }
   m.textContent = box.checked ? "QR code shown." : "QR code hidden."; m.className = "ctl-note ok";
+});
+// Timecode beside the picture: only a card's output can carry it.
+function tcFromServer() {
+  const g = gen.server, box = $("tc-on");
+  $("tc-box").hidden = !g || !g.live_timecode;
+  if ($("tc-box").hidden) return;
+  if (!box.dataset.sending) box.checked = !!g.timecode;
+  box.disabled = !gen.allowed;
+  $("tc-live").textContent = `applied live to the ${g.live}`;
+}
+$("tc-on").addEventListener("change", async () => {
+  const box = $("tc-on"), m = $("tc-msg");
+  box.dataset.sending = "1";
+  const d = await genSend("PUT", "api/generator/timecode", { on: box.checked });
+  delete box.dataset.sending;
+  if (!d) { m.textContent = $("gen-msg").textContent; m.className = "ctl-note err"; box.checked = !box.checked; return; }
+  m.textContent = box.checked ? "Timecode on." : "Timecode off."; m.className = "ctl-note ok";
 });
 // Voice idents (MatchBox manual 7.2.2-7.2.4): group intros, then each
 // channel's name, staggered in channel order within a group.
@@ -3223,6 +3246,8 @@ const TIPS = {
     BLITS tones need the BLITS ring for their full ±6 s range. Bounce and Off leave no clock hand to measure.`],
   pic_edges: ["Edge markers", `A thin dashed white line around the very edge of the picture, normally on. If a side is missing downstream, the picture was cropped or scaled. Timing does not use it.`],
   pic_qr: ["Show QR", `Puts a QR code in the picture with the source's identity and exact time, normally on. Without it there is no Latency, and Content cannot confirm that both inputs show the same source. Lip sync still works.`],
+  gen_timecode: ["Send timecode", `Sends the time of day as timecode in the ancillary data of the generator's output, normally off. It is drop-frame at 29.97 and 59.94, and follows the time server and this PC's time zone.
+    It is set again at every midnight, so it can differ by a few frames from house timecode that is set at another hour. It does not change the picture, the sound or any reading.`],
 };
 
 // Our own tooltips instead of the browser's (Jack, Dec 17). Every title

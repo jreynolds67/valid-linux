@@ -1150,6 +1150,29 @@ void Server::handle_generator(Client& c, const std::string& method, const std::s
         c.out = json_response(202, "Accepted", json::Object().add("ok", true).add("show_qr", show).str());
         return;
     }
+    if (path == "/api/generator/timecode" && (method == "PUT" || method == "POST")) {
+        if (!authorize_generator(c, content_type, origin, host, auth)) return;
+        bool on = false;
+        try {
+            const auto v = json::parse(body);
+            const auto* s = v.is_object() ? v.find("on") : nullptr;
+            if (!s || s->type() != json::Value::Type::Bool) {
+                c.out = json_response(400, "Bad Request", error_json("expected {\"on\": true|false}"));
+                return;
+            }
+            on = s->as_bool();
+        } catch (const json::ParseError&) {
+            c.out = json_response(400, "Bad Request", error_json("body is not JSON"));
+            return;
+        }
+        const std::string norm = json::Object().add("on", on).str();
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            gen_actions_.push_back({GeneratorAction::Kind::Timecode, norm, c.peer});
+        }
+        c.out = json_response(202, "Accepted", json::Object().add("ok", true).add("timecode", on).str());
+        return;
+    }
     if (path == "/api/generator/picture" && (method == "PUT" || method == "POST")) {
         if (!authorize_generator(c, content_type, origin, host, auth)) return;
         std::string circle;

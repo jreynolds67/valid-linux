@@ -28,6 +28,7 @@
 //   PUT  /api/generator/offsets  keyed audio offsets: {"global_ms", "channel_ms": [16]}
 //   PUT  /api/generator/tones    tone per channel: {"tones": ["valid"|"L"|"R"|"C"|"LFE"|"Ls"|"Rs"|"L2".."Rs2", x16]}
 //   PUT  /api/generator/qr       show the generator's QR code: {"show": true|false}
+//   PUT  /api/generator/timecode send timecode with the picture: {"on": true|false}
 //   PUT  /api/generator/picture  circle mode and edge markers:
 //                                {"circle": "off"|"blits"|"glits"|"blank"|"bounce",
 //                                 "edge_markers": true|false}
@@ -177,7 +178,7 @@ struct Control {
 
 // One accepted generator request, for the generator panel to apply.
 struct GeneratorAction {
-    enum class Kind { Text, Offsets, Tones, Qr, Picture, Voice };
+    enum class Kind { Text, Offsets, Tones, Qr, Timecode, Picture, Voice };
     Kind kind = Kind::Text;
     std::string text_json;  // Text / Offsets: validated, normalized idents::to_json()
     std::string peer;

@@ -19,6 +19,7 @@
 
 #include "valid/decklink/timed_send.hpp"
 #include "valid/st2110.hpp"
+#include "valid/timecode.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -184,8 +185,14 @@ public:
     // saying nothing (docs/FINDINGS.md 6.23). False: the card refused.
     virtual bool switch_on() { return true; }
     // Copies one v210 frame into the schedule, to be displayed at stream time
-    // k frame durations. Throws CardError if the card refuses it.
-    virtual void schedule_frame(const std::uint8_t* v210, long row_bytes, std::int64_t k) = 0;
+    // k frame durations, with this timecode if any. Throws CardError if the
+    // card refuses the frame; one that refuses the timecode sends it without.
+    virtual void schedule_frame(const std::uint8_t* v210, long row_bytes, std::int64_t k,
+                                const timecode::Timecode* tc = nullptr) = 0;
+    // Once enabled: whether timecode is to leave the card. An ST 2110 card has
+    // a stream of its own for it (ancillary data, ST 2110-40), which is only
+    // touched here. False: the card cannot send it, or refused.
+    virtual bool send_timecode(bool on) { return !on; }
     // Copies `frames` interleaved samples into the schedule at stream sample
     // `first_sample`. The audio and video stream clocks are one clock: sample
     // s plays at s / sample_rate seconds, frame k at k / fps.

@@ -23,6 +23,7 @@
 
 #include "valid/decklink/card.hpp"
 
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -124,6 +125,10 @@ public:
     // What the input was connected to again with; empty: it was not.
     Routes connected_again() const;
     long long ticks() const;
+    // The timecodes that came with the output's frames while it was told to
+    // send them, by frame number. refuse_timecode(): not until n more tries.
+    std::map<std::int64_t, timecode::Timecode> timecodes() const;
+    void refuse_timecode(int n);
     // System UTC at which the output's frame 0 left (realtime); 0: not playing.
     long long out_frame0_utc_ns() const;
     // ST 2110 model (MockOptions::ptp): move the source against the grid,
