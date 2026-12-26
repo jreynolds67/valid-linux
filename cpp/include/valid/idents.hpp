@@ -49,7 +49,9 @@ struct TimecodeLine {
     bool background = true;     // on a black box; without one only outlined
     double x = 0.36, y = 0.86;  // the box's top left corner; the generator keeps it clear of the clock and QR code
     double size = 0.07;
-    std::string color = "#FFFFFF";
+    // Mid-grey: the frame number changes 30 times a second, and in white it is by
+    // far the strongest movement in the picture a reader has to find the clock in.
+    std::string color = "#808080";
 };
 
 struct Text {

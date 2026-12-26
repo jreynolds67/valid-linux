@@ -253,8 +253,10 @@ Generator › Text › Timecode shows the same time in the picture (a font must 
 chosen). It is dragged and sized as the text lines, on a black box or with only an
 outline, and is saved with them. The generator keeps it at least 1.9 ring radii
 from the clock's centre and off the QR code: the reader compares each flash with
-the picture round the clock, and digits there moved readings by up to 2 ms. At
-59.94p two pictures show the same frame number, as in the ancillary data. Files
+the picture round the clock, and digits there moved readings by up to 2 ms. They are
+mid-grey unless another color is chosen: the frame number is the strongest movement
+in the picture, which a reader has to find the clock in. VALID's own leaves it out;
+others are not tested. At 59.94p two pictures show the same frame number, as in the ancillary data. Files
 made by `valid generate` have none, since they have no time of day.
 
 `mode` is the format to start with. When the source changes its format and the

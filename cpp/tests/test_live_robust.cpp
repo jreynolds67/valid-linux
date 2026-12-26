@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstdio>
 #include <deque>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -434,6 +435,55 @@ static void damaged_picture(const std::string& dir) {
     }
 }
 
+// A timecode in the picture moves far more than the clock. The clock's edge was
+// taken at a share of that, and came out up to 3 px too small (720p).
+static void digits_in_picture(const std::string& dir) {
+    std::string font;
+    for (const char* f : {"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf",
+                          "C:/Windows/Fonts/arial.ttf"})
+        if (font.empty() && std::filesystem::exists(f)) font = f;
+    if (font.empty()) {
+        std::printf("no font here: digits in the picture not tested\n");
+        return;
+    }
+    double x0 = 0, y0 = 0, r0 = 0;
+    struct Case { double size, x, y; bool background; double grey; };
+    for (const Case& c : {Case{0, 0, 0, false, 0}, Case{0.07, 0.36, 0.86, true, 1}, Case{0.12, 0.3, 0.86, false, 1},
+                          Case{0.04, 0.1, 0.1, true, 0.5}, Case{0.07, 0.36, 0.86, false, 0.25}, Case{0.07, 0.36, 0.86, true, 0.15}}) {
+        gen::GeneratorConfig g;
+        g.format = gen::find_format("720p59.94");
+        g.font_path = font;
+        g.background = gen::Background::Pathological;
+        if (c.size > 0) {
+            gen::TextLine l;
+            l.timecode = true;
+            l.size = c.size, l.x = c.x, l.y = c.y, l.background = c.background;
+            l.r = l.g = l.b = c.grey;
+            g.text.push_back(l);
+        }
+        gen::LoopbackOptions o;
+        o.realtime = false;
+        gen::LoopbackSource src(g, o);
+        live::Config cfg;
+        cfg.format = src.format();
+        cfg.profile = profile::load(dir + "/valid8_720p5994.json");
+        live::Analyzer an(cfg);
+        double x = 0, y = 0, r = 0;
+        for (int n = 0; r == 0 && n < 600;) {
+            const auto u = src.next();
+            if (u.kind == source::Unit::Kind::End) break;
+            if (u.kind != source::Unit::Kind::Frame) continue;
+            ++n;
+            an.push_frame(u.frame, u.t_s);
+            for (const auto& e : an.take_events()) std::sscanf(e.text.c_str(), "clock located at (%lf, %lf), radius %lf", &x, &y, &r);
+        }
+        std::printf("timecode of %.0f %% at (%.2f, %.2f), %s, brightness %.2f: clock at (%.1f, %.1f), radius %.1f\n", c.size * 100, c.x, c.y,
+                    c.background ? "on black" : "outlined", c.grey, x, y, r);
+        if (c.size == 0) x0 = x, y0 = y, r0 = r;
+        CHECK(r > 0 && std::hypot(x - x0, y - y0) < 0.15 && std::abs(r - r0) < 0.15);
+    }
+}
+
 // Rows of a picture that come from two pictures earlier, as an ST 2110 card
 // hands them over now and then: in the flash they are too bright or too dark,
 // and the flash read up to 1.5 ms late for it, LOCKED, for four turns.
@@ -603,6 +653,7 @@ int main(int argc, char** argv) {
         {"tone_switch", tone_switch},     {"voice_idents", voice_idents},   {"stream_stops", stream_stops},
         {"noisy_picture", noisy_picture}, {"noisy_audio", noisy_audio},
         {"damaged_picture", damaged_picture}, {"old_rows", old_rows},
+        {"digits_in_picture", digits_in_picture},
     };
     int ran = 0;
     for (const auto& c : cases)
