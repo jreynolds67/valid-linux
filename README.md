@@ -192,7 +192,8 @@ The rest, with their defaults:
 | `log.retention_days`, `log.max_file_mb` | 30, 256 | When old logs are deleted (0: never) and when a file is closed early. See INSTALL. |
 | `clock.ntp_server`, `clock.fallback_server` | `time.nist.gov`, `time.google.com` | Time servers for Latency and the QR code; `""` turns one off. Servers saved on the page win. |
 | `clock.interval_s`, `clock.max_delay_ms` | 64, 250 | How often they are asked, and the slowest answer that is used. |
-| `clock.settings_file` | `clock_settings.json` | Where the page saves the servers. |
+| `clock.timecode_jam_time` | "00:00" | Local time of day, `"HH:MM"`, at which the generator's timecode is set to the exact time; use that of the house timecode. One saved on the page (Settings › Clock) wins. |
+| `clock.settings_file` | `clock_settings.json` | Where the page saves the servers and the jam time. |
 | `glass.distance_m` | 0 | Phone to microphone, up to 50 m: the sound's way is taken off the reading. 0 leaves it in. |
 | `glass.shutter_fraction` | 0.5 | The camera's shutter as a part of the frame time, 0 to 1. |
 | `glass.phone_model` | `""` | Picks the `K_cal` for that phone. |
@@ -237,10 +238,14 @@ NC before a restart of Windows is therefore connected again too.
 `"timecode": true` in `output`, or Generator › Picture › Send timecode on the
 page, sends the time of day as SMPTE timecode in the ancillary data: on an
 ST 2110 card its ancillary stream (ST 2110-40) is switched on for it, and left
-alone otherwise. The time is that of the QR code's clock, in the PC's time zone,
-counted in pictures since local midnight and set again there. It is drop-frame
-at 29.97 and 59.94; at 23.98 there is no drop-frame, so it falls 3.6 s an hour
-behind the clock. At 59.94p two pictures share a frame number, VITC1 on the first and
+alone otherwise. The time is that of the QR code's clock, in the PC's time zone. It is
+drop-frame at 29.97 and 59.94, which gains about 0.09 s a day, so like house
+timecode it is jammed once a day: set to the exact time at the jam sync time
+(Settings › Clock, behind the generator password) and counted from there until
+the next one. With the jam time of the house
+timecode, the two agree all day. When summer time begins or ends the hour changes
+at that moment, not at the next jam. At 23.98 there is no drop-frame, so it falls
+3.6 s an hour behind the clock. At 59.94p two pictures share a frame number, VITC1 on the first and
 VITC2 on the second (ST 12-2). The page's switch lasts until VALID restarts. Not
 yet tried on a real card.
 

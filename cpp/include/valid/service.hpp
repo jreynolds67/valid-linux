@@ -172,6 +172,7 @@ struct Config {
     // "clock": NTP for absolute latency (valid/utc.hpp): time.nist.gov, then
     // time.google.com, unless configured or saved from Settings.
     utc::ClockConfig clock;
+    int timecode_jam_min = 0;   // timecode::set_process_jam at the start
 
     std::string profile_path, profile_dir;  // at most one (exactly one in VALID mode)
     bool allow_profile_mismatch = false;

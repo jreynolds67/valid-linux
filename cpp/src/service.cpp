@@ -20,6 +20,7 @@
 #include "valid/profile.hpp"
 #include "valid/raster_check.hpp"
 #include "valid/st2110.hpp"
+#include "valid/timecode.hpp"
 #include "valid/dsp.hpp"
 #include <set>
 #include "valid/live.hpp"
@@ -337,6 +338,13 @@ Config load_config(const std::string& path) {
         c.clock.ntp_server = k->string("ntp_server").value_or(c.clock.ntp_server);
         c.clock.fallback_server = k->string("fallback_server").value_or(c.clock.fallback_server);
         if (const auto f = k->string("settings_file")) clock_file = resolve(base, *f);
+        if (const auto j = k->string("timecode_jam_time")) {
+            try {
+                c.timecode_jam_min = timecode::parse_jam_time(*j);
+            } catch (const std::invalid_argument& e) {
+                throw std::runtime_error(path + ": " + e.what());
+            }
+        }
         c.clock.interval_s = k->number("interval_s").value_or(64.0);
         c.clock.max_delay_ms = k->number("max_delay_ms").value_or(250.0);
         if (c.clock.interval_s < 1 || c.clock.interval_s > 3600 || c.clock.max_delay_ms <= 0)
@@ -411,6 +419,7 @@ Config load_config(const std::string& path) {
             const auto saved = json::parse_file(clock_file);
             c.clock.ntp_server = saved.string("ntp_server").value_or(c.clock.ntp_server);
             c.clock.fallback_server = saved.string("fallback_server").value_or(c.clock.fallback_server);
+            if (const auto j = saved.string("timecode_jam_time")) c.timecode_jam_min = timecode::parse_jam_time(*j);
         } catch (const std::exception& e) {
             throw std::runtime_error(clock_file + ": " + e.what());
         }
@@ -559,6 +568,7 @@ std::unique_ptr<source::Source> open_source(const Config& cfg, const std::atomic
 }
 
 std::unique_ptr<decklink::GeneratorOutput> open_output(const Config& cfg) {
+    timecode::set_process_jam(cfg.timecode_jam_min);
     if (!cfg.output_enabled) return nullptr;
     decklink::PlayoutOptions o;
     o.device = cfg.output_device;

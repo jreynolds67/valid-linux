@@ -392,6 +392,7 @@ timecode::Timecode GeneratorOutput::timecode_of(std::int64_t k) {
         local_offset_s_ = opt_.local_offset_s(at);
         local_offset_k_ = k;
     }
+    timecode_.set_jam(timecode::process_jam());
     return timecode_.at(k, at, local_offset_s_);
 }
 

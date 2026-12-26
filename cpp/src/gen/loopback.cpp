@@ -497,6 +497,7 @@ void LoopbackSource::draw_burn(const TimecodeBurn& b) {
         local_offset_s_ = timecode::local_offset_s(at);
         local_offset_until_ = k_ + 60;
     }
+    timecode_.set_jam(timecode::process_jam());
     const auto t = timecode_.at(k_, at, local_offset_s_);
     const int cw = active_->cw;
     const std::size_t plane = std::size_t(cw) * active_->ch;
