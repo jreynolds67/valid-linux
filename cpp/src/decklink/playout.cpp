@@ -187,7 +187,7 @@ std::unique_ptr<Output> GeneratorOutput::open() {
     out->set_send_mode(opt_.send);
     out->enable(mode_, gen::kChannels);
     switch_on(*out);
-    timecode_on_ = false;   // as every output starts
+    timecode_on_.reset();   // told with the first picture, before playback starts
     timecode_again_at_.reset();
     timecode_.restart();
     local_offset_k_ = -1;

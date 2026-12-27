@@ -191,7 +191,8 @@ public:
                                 const timecode::Timecode* tc = nullptr) = 0;
     // Once enabled: whether timecode is to leave the card. An ST 2110 card has
     // a stream of its own for it (ancillary data, ST 2110-40), which is only
-    // touched here. False: the card cannot send it, or refused.
+    // touched here. The card keeps it as it was over a restart of VALID, and
+    // cannot be asked, so it is told at every start. False: the card cannot send it, or refused.
     virtual bool send_timecode(bool on) { return !on; }
     // Copies `frames` interleaved samples into the schedule at stream sample
     // `first_sample`. The audio and video stream clocks are one clock: sample

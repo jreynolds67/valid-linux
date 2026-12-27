@@ -634,6 +634,16 @@ std::map<std::int64_t, timecode::Timecode> MockCard::timecodes() const {
     return s_->timecodes;
 }
 
+void MockCard::leave_timecode_on() {
+    std::lock_guard<std::mutex> lk(s_->m);
+    s_->timecode_on = true;
+}
+
+bool MockCard::timecode_stream_on() const {
+    std::lock_guard<std::mutex> lk(s_->m);
+    return s_->timecode_on;
+}
+
 void MockCard::refuse_timecode(int n) {
     std::lock_guard<std::mutex> lk(s_->m);
     s_->refuse_timecode = n;

@@ -237,8 +237,9 @@ NC before a restart of Windows is therefore connected again too.
 
 `"timecode": true` in `output`, or Generator › Picture › Send timecode on the
 page, sends the time of day as SMPTE timecode in the ancillary data: on an
-ST 2110 card its ancillary stream (ST 2110-40) is switched on for it, and left
-alone otherwise. The time is that of the QR code's clock, in the PC's time zone. It is
+ST 2110 card its ancillary stream (ST 2110-40) is switched on for it, and off
+at every start without it: the card keeps it on when VALID is ended hard. Its other
+streams are not touched by this. The time is that of the QR code's clock, in the PC's time zone. It is
 drop-frame at 29.97 and 59.94, which gains about 0.09 s a day, so like house
 timecode it is jammed once a day: set to the exact time at the jam sync time
 (Settings › Clock, behind the generator password) and counted from there until
@@ -246,8 +247,9 @@ the next one. With the jam time of the house
 timecode, the two agree all day. When summer time begins or ends the hour changes
 at that moment, not at the next jam. At 23.98 there is no drop-frame, so it falls
 3.6 s an hour behind the clock. At 59.94p two pictures share a frame number, VITC1 on the first and
-VITC2 on the second (ST 12-2). The page's switch lasts until VALID restarts. Not
-yet tried on a real card.
+VITC2 on the second (ST 12-2). The page's switch lasts until VALID restarts. On the
+DeckLink IP sending it changes neither lip sync nor Latency (1080p59.94); what a
+receiver reads from it is not checked yet.
 
 Generator › Text › Timecode shows the same time in the picture (a font must be
 chosen). It is dragged and sized as the text lines, on a black box or with only an
