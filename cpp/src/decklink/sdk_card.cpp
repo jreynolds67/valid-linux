@@ -267,6 +267,14 @@ bool enable_flow(IDeckLinkIPFlow& f) {
     return false;
 }
 
+bool disable_flow(IDeckLinkIPFlow& f) {
+    for (int i = 0; i < 3; ++i) {
+        if (i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        if (f.Disable() >= 0) return true;   // any success: it may be off already
+    }
+    return false;
+}
+
 class SdkInput final : public Input, public IDeckLinkInputCallback {
 public:
     SdkInput(Ref<IDeckLinkInput> in, Ref<IDeckLinkStatistics> stats, Ref<IDeckLinkIPExtensions> ip)
@@ -630,7 +638,7 @@ public:
                 type != DLInt(bmdDeckLinkIPFlowTypeAncillary))
                 continue;
             any = true;
-            ok = (on ? enable_flow(*f.p) : f->Disable() == S_OK) && ok;
+            ok = (on ? enable_flow(*f.p) : disable_flow(*f.p)) && ok;
         }
         return ok && (any || !on);
     }

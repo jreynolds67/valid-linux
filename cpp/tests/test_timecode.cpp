@@ -184,6 +184,7 @@ static bool until(const std::function<bool()>& f, double s) {
 static void output(const char* format) {
     decklink::MockOptions mo;
     auto card = std::make_shared<decklink::MockCard>(mo);
+    card->leave_timecode_on();   // by a VALID that was ended hard
     gen::GeneratorConfig g;
     g.format = gen::find_format(format);
     g.show_qr = false;
@@ -191,6 +192,7 @@ static void output(const char* format) {
     po.card = card;
     po.local_offset_s = [](std::int64_t) { return std::int64_t(-5 * 3600); };
     decklink::GeneratorOutput out(g, po);
+    CHECK(!card->timecode_stream_on());   // off before the first picture leaves
     const double fps = g.format.fps();
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     CHECK(card->timecodes().empty());   // off unless asked for
@@ -200,7 +202,7 @@ static void output(const char* format) {
     CHECK(until([&] { return out.stats().timecode_refused; }, 8));
     CHECK(card->timecodes().empty());
     CHECK(until([&] { return card->timecodes().size() > std::size_t(3 * fps); }, 12));   // tried again after 5 s
-    CHECK(!out.stats().timecode_refused);
+    CHECK(!out.stats().timecode_refused && card->timecode_stream_on());
 
     // One on every picture, each the next of the last, and the time of day
     // at which that picture leaves.
@@ -226,7 +228,7 @@ static void output(const char* format) {
     CHECK(until([&] { return !out.settings().timecode; }, 8));
     const auto n = card->timecodes().size();
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
-    CHECK(card->timecodes().size() == n);
+    CHECK(card->timecodes().size() == n && !card->timecode_stream_on());
     CHECK(out.stats().reopens == 0);
 }
 

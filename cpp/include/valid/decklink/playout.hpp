@@ -150,7 +150,9 @@ private:
     void switch_timecode(bool on);
     timecode::Counter timecode_{60000, 1001};
     std::int64_t local_offset_s_ = 0;
-    bool timecode_on_ = false;        // what the card was last told
+    // What the card was last told; empty: nothing yet. It keeps its ancillary
+    // stream on when VALID is ended hard, so each start says off as well as on.
+    std::optional<bool> timecode_on_;
     std::optional<std::chrono::steady_clock::time_point> timecode_again_at_;
     void note_rtp(std::int64_t k, std::uint32_t rtp);   // card thread
     void note_done(std::int64_t k);                     // card thread: frame k was played
