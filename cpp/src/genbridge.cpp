@@ -32,6 +32,19 @@ std::string hex_of(double r, double g, double b) {
 
 }  // namespace
 
+static gen::TextLine to_gen(const idents::TimecodeLine& t) {
+    gen::TextLine g;
+    g.timecode = true;
+    g.background = t.background;
+    g.x = t.x;
+    g.y = t.y;
+    g.size = t.size;
+    g.r = channel(t.color, 1);
+    g.g = channel(t.color, 3);
+    g.b = channel(t.color, 5);
+    return g;
+}
+
 std::vector<gen::TextLine> to_gen(const idents::Text& t) {
     std::vector<gen::TextLine> out;
     for (const auto& l : t.lines) {
@@ -45,6 +58,7 @@ std::vector<gen::TextLine> to_gen(const idents::Text& t) {
         g.b = channel(l.color, 5);
         out.push_back(std::move(g));
     }
+    if (t.timecode.show) out.push_back(to_gen(t.timecode));
     return out;
 }
 
@@ -80,6 +94,10 @@ idents::Text text_of(const gen::GeneratorConfig& cfg, const std::string& fonts_d
         if (!ec && font.parent_path() == dir && idents::safe_font_name(name)) t.font = name;
     }
     for (const auto& g : cfg.text) {
+        if (g.timecode) {
+            t.timecode = {true, g.background, g.x, g.y, g.size, hex_of(g.r, g.g, g.b)};
+            continue;
+        }
         idents::Line l;
         l.text = g.text;
         l.x = g.x;
@@ -120,6 +138,7 @@ genpanel::Hooks hooks(const gen::GeneratorConfig& base, gen::LiveGenerator* live
             tr = slot;
         }
         for (const auto& g : to_gen(text)) {
+            if (g.timecode) continue;
             if (lines.size() > 1) lines += ',';
             if (!tr) { lines += "null"; continue; }
             const gen::Overlay ov = tr->render(g, fmt.width, fmt.height);
@@ -153,8 +172,18 @@ genpanel::Hooks hooks(const gen::GeneratorConfig& base, gen::LiveGenerator* live
                 .add("png", png::base64(png::encode_gray(
                                 luma.data() + static_cast<std::size_t>(qb.y0) * static_cast<std::size_t>(fmt.width) + qb.x0,
                                 qb.size, qb.size, fmt.width))).str();
+        // The timecode's box with a time in it, shown or not, and where it may
+        // not be: the page finds the nearest place as the generator does.
+        const auto lim = gen::timecode_limits(cfg);
+        json::Object tc;
+        tc.add("cx", lim.cx).add("cy", lim.cy).add("r", lim.r).add("qx0", lim.qx0).add("qy0", lim.qy0)
+            .add("qx1", lim.qx1).add("qy1", lim.qy1).add("x0", lim.x0).add("y0", lim.y0).add("x1", lim.x1).add("y1", lim.y1);
+        if (tr) {
+            const gen::TimecodeBurn burn(*tr, to_gen(text.timecode), fmt, lim);
+            tc.add("w", burn.width()).add("h", burn.height()).add("png", coverage(burn.sample(), burn.width(), burn.height()));
+        }
         return json::Object().add("width", fmt.width).add("height", fmt.height).add_raw("lines", lines)
-            .add_raw("fixed", fixed).add_raw("qr", qr).str();
+            .add_raw("fixed", fixed).add_raw("qr", qr).add_raw("timecode", tc.str()).str();
     };
     h.check_font = [](const std::string& path) { gen::TextRenderer{path}; };
     if (live) {
@@ -173,12 +202,14 @@ genpanel::Hooks hooks(const gen::GeneratorConfig& base, gen::LiveGenerator* live
         };
         h.live_tones = [live](const idents::Tones& t) { live->set_tones(to_gen(t)); };
         h.live_qr = [live](bool show) { live->set_show_qr(show); };
+        if (live->can_timecode()) h.live_timecode = [live](bool on) { live->set_timecode(on); };
         h.live_picture = [live](const std::string& circle, bool edges) {
             live->set_picture(gen::parse_circle_mode(circle), edges);
         };
         const gen::GeneratorConfig on_air = live->settings();
         h.initial_tones = tones_of(on_air.audio);
         h.initial_show_qr = on_air.show_qr;
+        h.initial_timecode = on_air.timecode;
         h.initial_circle = gen::circle_mode_name(on_air.clock.circle);
         h.initial_edge_markers = on_air.edge_markers;
         h.initial_offsets = offsets_of(on_air.audio);

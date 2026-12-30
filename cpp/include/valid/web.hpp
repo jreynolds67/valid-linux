@@ -28,6 +28,7 @@
 //   PUT  /api/generator/offsets  keyed audio offsets: {"global_ms", "channel_ms": [16]}
 //   PUT  /api/generator/tones    tone per channel: {"tones": ["valid"|"L"|"R"|"C"|"LFE"|"Ls"|"Rs"|"L2".."Rs2", x16]}
 //   PUT  /api/generator/qr       show the generator's QR code: {"show": true|false}
+//   PUT  /api/generator/timecode send timecode with the picture: {"on": true|false}
 //   PUT  /api/generator/picture  circle mode and edge markers:
 //                                {"circle": "off"|"blits"|"glits"|"blank"|"bounce",
 //                                 "edge_markers": true|false}
@@ -147,9 +148,10 @@ struct Options {
     std::vector<std::string> default_hidden_columns;
     std::string ui_file;
 
-    // NTP servers (Settings > Clock): GET/PUT/DELETE /api/clock changes the
-    // process clock's servers and keeps them in clock_file (empty: they
-    // apply until restart only). DELETE goes back to the config's.
+    // NTP servers and the timecode's jam time (Settings > Clock): GET/PUT/DELETE
+    // /api/clock changes those of the process and keeps them in clock_file (empty:
+    // they apply until restart only). DELETE goes back to the config's servers.
+    // Changes need the generator password.
     std::string clock_file;
     std::string clock_config_primary, clock_config_fallback;
 };
@@ -177,7 +179,7 @@ struct Control {
 
 // One accepted generator request, for the generator panel to apply.
 struct GeneratorAction {
-    enum class Kind { Text, Offsets, Tones, Qr, Picture, Voice };
+    enum class Kind { Text, Offsets, Tones, Qr, Timecode, Picture, Voice };
     Kind kind = Kind::Text;
     std::string text_json;  // Text / Offsets: validated, normalized idents::to_json()
     std::string peer;
@@ -270,7 +272,7 @@ private:
     // Access check shared by every request that changes something; on
     // refusal fills c.out and returns false.
     void handle_clock(Client& c, const std::string& method, const std::string& body, const std::string& content_type,
-                      const std::string& origin, const std::string& host);
+                      const std::string& origin, const std::string& host, const std::string& auth);
     void handle_ui(Client& c, const std::string& method, const std::string& body, const std::string& content_type,
                    const std::string& origin, const std::string& host);
     std::string ui_json(const Client* c);

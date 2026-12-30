@@ -5,6 +5,7 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -14,6 +15,7 @@
 #include "valid/gen/format.hpp"
 #include "valid/gen/frame.hpp"
 #include "valid/gen/text.hpp"
+#include "valid/gen/timecode_burn.hpp"
 
 namespace valid::gen {
 
@@ -35,6 +37,9 @@ struct GeneratorConfig {
     // The MatchBox-style QR beacon, top left (qr_beacon.hpp). Drawn by the
     // output engines over the frames, since it follows wall-clock time.
     bool show_qr = true;
+    // Time-of-day timecode beside the picture (valid/timecode.hpp). Only a
+    // card's output can carry it. Off: nothing more is sent than without it.
+    bool timecode = false;
 };
 
 // The edge dashes: period and dash length in pixels, the same on all four
@@ -104,6 +109,8 @@ public:
     bool offsets_active() const;
     const std::vector<std::string>& warnings() const { return warnings_; }
     std::string font_family() const { return font_family_; }
+    // The timecode in the picture, for the output engine to draw; null without.
+    const TimecodeBurn* timecode_burn() const { return burn_ ? &*burn_ : nullptr; }
 
 private:
     GeneratorConfig cfg_;
@@ -113,6 +120,7 @@ private:
     int64_t epoch_sample_ = 0;
     std::vector<std::string> warnings_;
     std::string font_family_;
+    std::optional<TimecodeBurn> burn_;
 };
 
 // The format and tone level the generator always draws on the picture's
@@ -136,5 +144,7 @@ CentreLabelBox centre_label_box(const CentreLabel& label);
 std::vector<TextLine> default_ident_lines(const GeneratorConfig& cfg, bool offsets_active);
 // The OFFSETS ACTIVE banner, wrapped over as many lines as the offsets need.
 std::vector<TextLine> offsets_banner_lines(const GeneratorConfig& cfg);
+// Where the burned-in timecode may be: not over that banner either.
+TimecodeLimits timecode_limits(const GeneratorConfig& cfg);
 
 }  // namespace valid::gen

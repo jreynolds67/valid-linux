@@ -27,7 +27,7 @@ std::string json_list(const std::vector<std::string>& v) {
 }  // namespace
 
 Panel::Panel(Options opt, web::Server& web, Hooks hooks)
-    : opt_(std::move(opt)), web_(web), hooks_(std::move(hooks)), offsets_(hooks_.initial_offsets), tones_(hooks_.initial_tones), voice_(hooks_.initial_voice), show_qr_(hooks_.initial_show_qr),
+    : opt_(std::move(opt)), web_(web), hooks_(std::move(hooks)), offsets_(hooks_.initial_offsets), tones_(hooks_.initial_tones), voice_(hooks_.initial_voice), show_qr_(hooks_.initial_show_qr), timecode_(hooks_.initial_timecode),
       circle_(hooks_.initial_circle), edge_markers_(hooks_.initial_edge_markers) {}
 
 Panel::~Panel() { stop(); }
@@ -87,13 +87,15 @@ std::string Panel::state_json() const {
     json::Object limits;
     limits.add("max_lines", static_cast<long long>(idents::kMaxLines))
         .add("max_text_bytes", static_cast<long long>(idents::kMaxTextBytes))
-        .add("min_size", idents::kMinSize, 3).add("max_size", idents::kMaxSize, 3).add("max_pos", idents::kMaxPos, 3);
+        .add("min_size", idents::kMinSize, 3).add("max_size", idents::kMaxSize, 3).add("max_pos", idents::kMaxPos, 3)
+        .add("min_timecode_size", idents::kMinTimecodeSize, 3).add("max_timecode_size", idents::kMaxTimecodeSize, 3);
     json::Object extra;
     extra.add_raw("fonts", json_list(fonts_)).add("warning", warning_.empty() ? refused_ : warning_)
         .add_raw("limits", limits.str())
         .add_raw("offsets", idents::to_json(offsets_)).add_raw("tones", idents::to_json(tones_))
         .add_raw("tone_names", json_list(idents::tone_names())).add("live_tones", static_cast<bool>(hooks_.live_tones)).add("live", hooks_.live_name)
         .add("show_qr", show_qr_).add("live_qr", static_cast<bool>(hooks_.live_qr))
+        .add("timecode", timecode_).add("live_timecode", static_cast<bool>(hooks_.live_timecode))
         .add("circle", circle_).add("edge_markers", edge_markers_).add("live_picture", static_cast<bool>(hooks_.live_picture))
         .add_raw("voice", idents::to_json(voice_)).add("live_voice", static_cast<bool>(hooks_.live_voice));
     const std::string e = extra.str();
@@ -186,6 +188,22 @@ void Panel::loop() {
                 } catch (const std::exception& e) {
                     std::lock_guard<std::mutex> lk(mu_);
                     warning_ = std::string("generator QR setting not applied: ") + e.what();
+                }
+                changed = true;
+            } else if (a.kind == web::GeneratorAction::Kind::Timecode) {
+                try {
+                    const auto v = json::parse(a.text_json);
+                    const bool on = v.find("on")->as_bool();
+                    if (!hooks_.live_timecode) throw std::runtime_error("only a card's output can send it");
+                    hooks_.live_timecode(on);
+                    {
+                        std::lock_guard<std::mutex> lk(mu_);
+                        timecode_ = on;
+                    }
+                    event(std::string("generator timecode ") + (on ? "on" : "off") + " (" + a.peer + ")");
+                } catch (const std::exception& e) {
+                    std::lock_guard<std::mutex> lk(mu_);
+                    warning_ = std::string("generator timecode not applied: ") + e.what();
                 }
                 changed = true;
             } else if (a.kind == web::GeneratorAction::Kind::Picture) {

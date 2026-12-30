@@ -192,7 +192,8 @@ The rest, with their defaults:
 | `log.retention_days`, `log.max_file_mb` | 30, 256 | When old logs are deleted (0: never) and when a file is closed early. See INSTALL. |
 | `clock.ntp_server`, `clock.fallback_server` | `time.nist.gov`, `time.google.com` | Time servers for Latency and the QR code; `""` turns one off. Servers saved on the page win. |
 | `clock.interval_s`, `clock.max_delay_ms` | 64, 250 | How often they are asked, and the slowest answer that is used. |
-| `clock.settings_file` | `clock_settings.json` | Where the page saves the servers. |
+| `clock.timecode_jam_time` | "00:00" | Local time of day, `"HH:MM"`, at which the generator's timecode is set to the exact time; use that of the house timecode. One saved on the page (Settings › Clock) wins. |
+| `clock.settings_file` | `clock_settings.json` | Where the page saves the servers and the jam time. |
 | `glass.distance_m` | 0 | Phone to microphone, up to 50 m: the sound's way is taken off the reading. 0 leaves it in. |
 | `glass.shutter_fraction` | 0.5 | The camera's shutter as a part of the frame time, 0 to 1. |
 | `glass.phone_model` | `""` | Picks the `K_cal` for that phone. |
@@ -202,6 +203,7 @@ The rest, with their defaults:
 | `level_dbfs` (generator) | -20 | Tone level, -30 to -12 dBFS. |
 | `offset_ms`, `channel_offsets_ms` (generator) | 0 | Delay for all channels and extra ones by channel (`{"3": 12.5}`), up to ±6000 ms together. |
 | `default_idents`, `show_qr` (generator) | true | The built-in text lines (they need `font`) and the QR code. |
+| `timecode` (`output` only) | false | Time-of-day timecode in the output's ancillary data (ST 2110-40, or SDI VANC); see below. |
 | `input.max_frames` (loopback) | 0 | Stop after so many frames; 0: never. For tests. |
 | `mock_delay_frames`, `mock_audio_delay_ms` | 0 | Second input on device `"mock"` only: its picture and sound this late. |
 | `mock_st2110` | false | Device `"mock"` only: it acts as an ST 2110 card. `true`, or an object with `ptp_locked`, `margin_ns`, `grandmaster`, `channel_order`, `ptime_ms` and `audio_sdp_files`. |
@@ -232,6 +234,32 @@ keeps what each input was last connected to in `input_routes.json` next to the
 config, and connects it again if the card has nothing there. An input set to
 NC before a restart of Windows is therefore connected again too.
 `"startup": {"routes_file": ""}` turns that off (docs/FINDINGS.md 6.23).
+
+`"timecode": true` in `output`, or Generator › Picture › Send timecode on the
+page, sends the time of day as SMPTE timecode in the ancillary data: on an
+ST 2110 card its ancillary stream (ST 2110-40) is switched on for it, and off
+at every start without it: the card keeps it on when VALID is ended hard. Its other
+streams are not touched by this. The time is that of the QR code's clock, in the PC's time zone. It is
+drop-frame at 29.97 and 59.94, which gains about 0.09 s a day, so like house
+timecode it is jammed once a day: set to the exact time at the jam sync time
+(Settings › Clock, behind the generator password) and counted from there until
+the next one. With the jam time of the house
+timecode, the two agree all day. When summer time begins or ends the hour changes
+at that moment, not at the next jam. At 23.98 there is no drop-frame, so it falls
+3.6 s an hour behind the clock. At 59.94p two pictures share a frame number, VITC1 on the first and
+VITC2 on the second (ST 12-2). The page's switch lasts until VALID restarts. On the
+DeckLink IP sending it changes neither lip sync nor Latency (1080p59.94); what a
+receiver reads from it is not checked yet.
+
+Generator › Text › Timecode shows the same time in the picture (a font must be
+chosen). It is dragged and sized as the text lines, on a black box or with only an
+outline, and is saved with them. The generator keeps it at least 1.9 ring radii
+from the clock's centre and off the QR code: the reader compares each flash with
+the picture round the clock, and digits there moved readings by up to 2 ms. They are
+mid-grey unless another color is chosen: the frame number is the strongest movement
+in the picture, which a reader has to find the clock in. VALID's own leaves it out;
+others are not tested. At 59.94p two pictures show the same frame number, as in the ancillary data. Files
+made by `valid generate` have none, since they have no time of day.
 
 `mode` is the format to start with. When the source changes its format and the
 card is given the new stream description, the input follows by itself. When it

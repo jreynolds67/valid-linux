@@ -20,6 +20,9 @@ struct TextLine {
     double y = 0.08;       // top of the line box, fraction of picture height
     double size = 0.045;   // line height (font pixel size), fraction of height
     double r = 1, g = 1, b = 1;  // R'G'B' in [0, 1]
+    // The time of day in place of `text` (timecode_burn.hpp), on a black box or
+    // only outlined. The first such line counts; only the output engines draw it.
+    bool timecode = false, background = false;
 };
 
 // Parse "x,y,size,#RRGGBB,TEXT". The text is everything after the fourth

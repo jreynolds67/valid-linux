@@ -267,6 +267,14 @@ bool enable_flow(IDeckLinkIPFlow& f) {
     return false;
 }
 
+bool disable_flow(IDeckLinkIPFlow& f) {
+    for (int i = 0; i < 3; ++i) {
+        if (i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        if (f.Disable() >= 0) return true;   // any success: it may be off already
+    }
+    return false;
+}
+
 class SdkInput final : public Input, public IDeckLinkInputCallback {
 public:
     SdkInput(Ref<IDeckLinkInput> in, Ref<IDeckLinkStatistics> stats, Ref<IDeckLinkIPExtensions> ip)
@@ -565,6 +573,8 @@ public:
             out_->DisableAudioOutput();
             out_->DisableVideoOutput();
         }
+        // The next start may be without timecode.
+        if (sends_timecode_) send_timecode(false);
     }
 
     void set_send_mode(SendMode m) override { send_mode_ = m; }
@@ -595,7 +605,7 @@ public:
             return;
         }
         check(out_->SetScheduledFrameCompletionCallback(this), "SetScheduledFrameCompletionCallback");
-        check(out_->EnableVideoOutput(dm, bmdVideoOutputFlagDefault), "EnableVideoOutput");
+        enable_video(dm);
         check(out_->EnableAudioOutput(bmdAudioSampleRate48kHz, bmdAudioSampleType32bitInteger, uint32_t(channels),
                                       bmdAudioOutputStreamTimestamped),
               "EnableAudioOutput (" + std::to_string(channels) + " ch)");
@@ -612,7 +622,28 @@ public:
         return on;
     }
 
-    void schedule_frame(const std::uint8_t* v210, long row_bytes, std::int64_t k) override {
+    bool send_timecode(bool on) override {
+        ensure_com();
+        if (on && !takes_timecode_) return false;
+        if (!ip_) return true;   // SDI: it goes with the picture
+        sends_timecode_ = on;
+        bool any = false, ok = true;
+        Ref<IDeckLinkIPFlowIterator> it;
+        if (streams_->GetDeckLinkIPFlowIterator(it.out()) != S_OK || !it) return !on;
+        for (Ref<IDeckLinkIPFlow> f; it->Next(f.out()) == S_OK && f;) {
+            DLInt dir = 0, type = 0;
+            auto attrs = query<IDeckLinkIPFlowAttributes>(f.p, IID_IDeckLinkIPFlowAttributes);
+            if (!attrs || attrs->GetInt(bmdDeckLinkIPFlowDirection, &dir) != S_OK ||
+                attrs->GetInt(bmdDeckLinkIPFlowType, &type) != S_OK || dir != DLInt(bmdDeckLinkIPFlowDirectionOutput) ||
+                type != DLInt(bmdDeckLinkIPFlowTypeAncillary))
+                continue;
+            any = true;
+            ok = (on ? enable_flow(*f.p) : disable_flow(*f.p)) && ok;
+        }
+        return ok && (any || !on);
+    }
+
+    void schedule_frame(const std::uint8_t* v210, long row_bytes, std::int64_t k, const timecode::Timecode* tc) override {
         ensure_com();
         Ref<IDeckLinkMutableVideoFrame> f;
         if (sender_) {   // use sent frames again, oldest first
@@ -633,6 +664,7 @@ public:
         buf->GetBytes(&bytes);
         if (bytes) std::memcpy(bytes, v210, std::size_t(row_bytes) * mode_.height);
         buf->EndAccess(bmdBufferAccessWrite);
+        if (takes_timecode_) stamp(*f.p, tc);
         if (sender_) {
             sender_->push_frame(f.p, k);
             f.p = nullptr;   // sent() gets it back
@@ -810,8 +842,32 @@ private:
         out_->DisableVideoOutput();
     }
 
+    // Ready for timecode from the start: it can then be switched on and off
+    // without a break in the picture. A frame without one sends none.
+    void enable_video(BMDDisplayMode dm) {
+        takes_timecode_ = out_->EnableVideoOutput(dm, bmdVideoOutputRP188) == S_OK;
+        if (!takes_timecode_) check(out_->EnableVideoOutput(dm, bmdVideoOutputFlagDefault), "EnableVideoOutput");
+    }
+
+    // As Blackmagic's RP188VitcOutput example (ST 12-2): interlaced pictures
+    // carry VITC1 and VITC2 with one number; above 30 pictures a second VITC1
+    // is on the first of a pair and VITC2 on the second. `tc` null: none.
+    void stamp(IDeckLinkMutableVideoFrame& f, const timecode::Timecode* tc) {
+        // Frames are used again: off with the old one.
+        f.SetTimecode(bmdTimecodeRP188VITC1, nullptr);
+        f.SetTimecode(bmdTimecodeRP188VITC2, nullptr);
+        if (!tc) return;
+        const auto set = [&](BMDTimecodeFormat format, unsigned flags) {
+            if (tc->drop) flags |= unsigned(bmdTimecodeIsDropFrame);
+            f.SetTimecodeFromComponents(format, std::uint8_t(tc->hours), std::uint8_t(tc->minutes), std::uint8_t(tc->seconds),
+                                        std::uint8_t(tc->wire_frames()), static_cast<BMDTimecodeFlags>(flags));
+        };
+        if (!tc->second_of_pair()) set(bmdTimecodeRP188VITC1, unsigned(bmdTimecodeFlagDefault));
+        if (tc->second_of_pair() || !mode_.progressive) set(bmdTimecodeRP188VITC2, unsigned(bmdTimecodeFieldMark));
+    }
+
     void open_timed() {
-        check(out_->EnableVideoOutput(bmd_mode(mode_), bmdVideoOutputFlagDefault), "EnableVideoOutput");
+        enable_video(bmd_mode(mode_));
         check(out_->EnableAudioOutput(bmdAudioSampleRate48kHz, bmdAudioSampleType32bitInteger, uint32_t(channels_),
                                       bmdAudioOutputStreamContinuous),
               "EnableAudioOutput (" + std::to_string(channels_) + " ch)");
@@ -891,6 +947,8 @@ private:
     Mode mode_;
     int channels_ = 0;
     bool enabled_ = false, playing_ = false;
+    bool takes_timecode_ = false;   // the card was opened with room for it
+    bool sends_timecode_ = false;   // its ancillary stream was switched on
     std::mutex m_;
     std::vector<Pending> index_;  // scheduled frames, by pointer (the SDK holds the reference)
     CompletionFn cb_;

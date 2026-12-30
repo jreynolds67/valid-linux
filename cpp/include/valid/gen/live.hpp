@@ -34,6 +34,10 @@ public:
     // Show or hide the QR code (MatchBox-style beacon); applied with the
     // next change, like the others.
     virtual void set_show_qr(bool show) = 0;
+    // Send timecode with the picture; applied with the next change, like the
+    // others. Only where can_timecode(): the in-app loopback has no such data.
+    virtual bool can_timecode() const { return false; }
+    virtual void set_timecode(bool on) { (void)on; }
     // The circle mode and the edge markers (MatchBox generator settings);
     // applied with the next change, like the others.
     virtual void set_picture(CircleMode circle, bool edge_markers) = 0;

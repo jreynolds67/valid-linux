@@ -174,6 +174,26 @@ void MotionAccumulator::clear(const std::vector<std::uint8_t>& area, int margin)
         if (wide[i]) activity_[i] = 0.0f;
 }
 
+MotionAccumulator::Peaks MotionAccumulator::peaks(double cx, double cy, double radius) const {
+    Peaks p;
+    for (int y = 0; y < height_; ++y) {
+        const float* row = activity_.data() + static_cast<std::size_t>(y) * width_;
+        for (int x = 0; x < width_; ++x) {
+            float& peak = std::hypot(x - cx, y - cy) <= radius ? p.inside : p.outside;
+            peak = std::max(peak, row[x]);
+        }
+    }
+    return p;
+}
+
+void MotionAccumulator::clear_outside(double cx, double cy, double radius) {
+    for (int y = 0; y < height_; ++y) {
+        float* row = activity_.data() + static_cast<std::size_t>(y) * width_;
+        for (int x = 0; x < width_; ++x)
+            if (std::hypot(x - cx, y - cy) > radius) row[x] = 0.0f;
+    }
+}
+
 std::vector<float> motion_activity(std::span<const Frame> frames) {
     if (frames.empty()) throw std::runtime_error("no frames decoded");
     MotionAccumulator acc;

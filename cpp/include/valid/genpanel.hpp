@@ -47,11 +47,13 @@ struct Hooks {
     std::function<void(const idents::Offsets&)> live_offsets;
     std::function<void(const idents::Tones&)> live_tones;
     std::function<void(bool)> live_qr;  // show/hide the generator's QR code
+    std::function<void(bool)> live_timecode;   // send timecode with the picture; unset: it cannot
     // Voice idents: applied to the live generator (if any).
     // Throws on a configuration the generator rejects.
     std::function<void(const gen::VoiceConfig&)> live_voice;
     gen::VoiceConfig initial_voice;
     bool initial_show_qr = true;
+    bool initial_timecode = false;
     // Circle mode ("off", "blits", "glits", "blank", "bounce") and edge
     // markers on the live generator.
     std::function<void(const std::string& circle, bool edge_markers)> live_picture;
@@ -103,6 +105,7 @@ private:
     idents::Tones tones_;
     gen::VoiceConfig voice_;
     bool show_qr_ = true;
+    bool timecode_ = false;
     std::string circle_ = "blits";
     bool edge_markers_ = true;
     std::vector<std::string> fonts_;
