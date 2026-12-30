@@ -1306,7 +1306,7 @@ std::string clock_settings_json(const utc::Status& st, const std::string& cfg_pr
     json::Object o;
     o.add_raw("access", access);
     o.add("ntp_server", st.primary).add("fallback_server", st.fallback).add("in_use", st.server)
-        .add("on_fallback", st.on_fallback).add("synced", st.synced)
+        .add("on_fallback", st.on_fallback).add("synced", st.synced).add("from", utc::from_name(st.from))
         .add("config_ntp_server", cfg_primary).add("config_fallback_server", cfg_fallback)
         .add("default_ntp_server", utc::kDefaultNtpServer).add("default_fallback_server", utc::kDefaultNtpFallback)
         .add("timecode_jam_time", timecode::jam_time_text(timecode::process_jam())).add("can_save", can_save);

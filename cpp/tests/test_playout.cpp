@@ -263,6 +263,64 @@ static void test_qr_follows_clock(bool clock) {
     else CHECK(moved_ms > 1.0 && moved_ms < 12.0);
 }
 
+// How far the codes' picture 0 moves at each look at the clock, once a second.
+static std::vector<double> frame0_steps(const playout::GeneratorOutput& out) {
+    std::this_thread::sleep_for(std::chrono::seconds(2));
+    std::int64_t was = out.stats().qr_utc_frame0_ns;
+    std::vector<double> steps;
+    for (int i = 0; i < 160; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        const std::int64_t now = out.stats().qr_utc_frame0_ns;
+        if (now != was) steps.push_back(static_cast<double>(now - was) / 1e6);
+        was = now;
+    }
+    std::sort(steps.begin(), steps.end());
+    return steps;
+}
+
+// The codes' T goes by the clock as it is, not as it was up to 0.2 ms ago: at
+// 100 ppm it moves by 0.1 ms at each look.
+static void test_qr_time_is_not_held() {
+    LoopOptions lo;
+    const SteadyUtc host;
+    lo.out.utc_now = [host] { return host.base + static_cast<std::int64_t>(static_cast<double>(host.elapsed_ns()) * 1.0001); };
+    lo.wrap = [](std::unique_ptr<playout::Output> o) { return std::make_unique<NoStamps>(std::move(o), true); };
+    Loop l(config(0), lo);
+    const auto steps = frame0_steps(*l.out);
+    const double median = steps.empty() ? 0 : steps[steps.size() / 2];
+    std::printf("  QR picture 0 at 100 ppm: %zu steps in 8 s, median %.3f ms\n", steps.size(), median);
+    CHECK(steps.size() >= 6 && median > 0.05 && median < 0.15);
+}
+
+// The same by RTP timestamps that drift away from the pictures' count; and with
+// stamps of a clock that lost PTP, T is this machine's.
+class DriftingStamps final : public Through {
+public:
+    using Through::Through;
+    void on_completion(playout::CompletionFn cb) override {
+        to_->on_completion([cb](std::int64_t k, playout::Completion c, std::optional<std::uint32_t> rtp) {
+            if (rtp) *rtp += static_cast<std::uint32_t>(k * 3 / 20);   // 9 ticks, 0.1 ms, a second
+            cb(k, c, rtp);
+        });
+    }
+};
+
+static void test_qr_by_drifting_stamps() {
+    LoopOptions lo;
+    std::atomic<bool> good{true};
+    lo.out.ptp_good = [&] { return good.load(); };
+    lo.wrap = [](std::unique_ptr<playout::Output> o) { return std::make_unique<DriftingStamps>(std::move(o)); };
+    Loop l(config(0), lo);
+    const auto steps = frame0_steps(*l.out);
+    const double median = steps.empty() ? 0 : steps[steps.size() / 2];
+    std::printf("  QR picture 0 by stamps that drift by 100 ppm: %zu steps in 8 s, median %.3f ms\n", steps.size(), median);
+    CHECK(l.out->stats().qr_time_ptp && steps.size() >= 6 && median > 0.08 && median < 0.12);
+    const auto by_ptp = l.out->stats().qr_utc_frame0_ns;
+    good = false;
+    std::this_thread::sleep_for(std::chrono::seconds(2));
+    CHECK(!l.out->stats().qr_time_ptp && l.out->stats().qr_utc_frame0_ns < by_ptp - 500000);
+}
+
 struct Refusals { std::atomic<int> refuse{0}, opened{0}; };
 
 class RefusingPictures final : public Through {
@@ -365,6 +423,8 @@ int main(int argc, char** argv) {
         test_qr_ptp();
         std::thread other([] { test_qr_follows_clock(false); });
         test_qr_follows_clock(true);
+        test_qr_time_is_not_held();
+        test_qr_by_drifting_stamps();
         other.join();
         refused_pictures();
     } else {

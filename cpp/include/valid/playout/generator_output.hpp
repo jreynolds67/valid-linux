@@ -55,6 +55,9 @@ struct PlayoutOptions {
     // those, on PTP.
     std::function<std::int64_t()> utc_now;
     std::function<utc::Quality()> utc_quality;
+    // Whether the clock the RTP timestamps are made from can be trusted now;
+    // while not, T is taken from utc_now. Empty: always.
+    std::function<bool()> ptp_good;
     // Local time less UTC, for the timecode; default timecode::local_offset_s.
     std::function<std::int64_t(std::int64_t)> local_offset_s;
 };
@@ -153,7 +156,8 @@ private:
     void note_rtp(std::int64_t k, std::uint32_t rtp);   // card thread
     void note_done(std::int64_t k);                     // card thread: frame k was played
     static constexpr std::int64_t kPtpStaleNs = 2'000'000'000;   // RTP stamps stopped: back to NTP
-    static constexpr std::int64_t kPtpSlackNs = 200'000;        // re-anchor past this
+    static constexpr std::int64_t kStampNs = 11'111;            // a 90 kHz tick
+    static constexpr std::int64_t kStampRoundingNs = 2;         // of the arithmetic
     std::unique_ptr<gen::QrBeacon> qr_;
     gen::Frame qr_canvas_;
     const qr::Symbol* qr_last_ = nullptr;
@@ -173,7 +177,6 @@ private:
     // time (within 0.1 %; a simulated one running faster is not), from 3 s
     // after start, so 13 s in. 0 = not yet.
     // Used only when the card does not give its stream time (frame0_utc()).
-    static constexpr std::int64_t kUtcSlackNs = 200'000;        // re-anchor past this
     static constexpr double kFollowAfterS = 10.0;
     static constexpr double kSettleS = 3.0;         // completions before this are not used
     std::mutex done_mu_;
@@ -191,7 +194,6 @@ private:
     std::array<std::uint8_t, 2> qr_status_{0x00, 0x80};
     std::int64_t qr_frame0_ = 0;           // what the codes now use
     bool qr_ptp_ = false;
-    bool qr_streamed_ = false;             // qr_frame0_ is from frame0_utc()
     std::int64_t synced_checked_k_ = -1000000;
     // From the card's output RTP timestamps (card thread): frame 0's UTC on
     // PTP, and the process-clock time of the last stamp (0 = none yet).

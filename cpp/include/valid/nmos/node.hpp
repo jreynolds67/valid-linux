@@ -114,6 +114,7 @@ struct Options {
     std::vector<ReceiverConfig> receivers;
     std::vector<SenderConfig> senders;
     std::function<std::int64_t()> now_tai_ns;      // default: the system clock
+    std::function<std::optional<PtpClock>()> clock;  // asked all the time, for set_clock()
     std::function<void(const std::string&)> note;  // for the log; from any thread, may be called with a lock held
 };
 

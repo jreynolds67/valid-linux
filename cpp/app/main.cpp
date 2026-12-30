@@ -93,6 +93,7 @@ int cmd_run(int argc, char** argv) {
     }
     // One clock for the reader and the generator (QR timestamps).
     utc::start_process_clock(cfg.clock);
+    if (cfg.ptp_device == "sim") utc::process_clock().use_card(std::make_unique<ptp::SimCardClock>(), cfg.ptp);
 
     std::vector<std::ostream*> out;
     std::unique_ptr<logfile::RotatingLog> file;
@@ -154,6 +155,14 @@ int cmd_run(int argc, char** argv) {
         cfg.nmos.note = [&web](const std::string& text) {
             if (web) web->add_note(text);
             else std::fprintf(stderr, "valid run: %s\n", text.c_str());
+        };
+        cfg.nmos.now_tai_ns = [] { return utc::process_clock().now_ns() + utc::kTaiMinusUtcNs; };
+        cfg.nmos.clock = []() -> std::optional<nmos::PtpClock> {
+            const auto* card = utc::process_clock().card();
+            if (!card) return std::nullopt;
+            const auto s = card->state();
+            if (s.facts.grandmaster.empty()) return std::nullopt;   // none heard so far
+            return nmos::PtpClock{s.facts.grandmaster, s.facts.domain, s.locked, s.facts.traceable};
         };
         node = std::make_unique<nmos::Node>(cfg.nmos);
         try {

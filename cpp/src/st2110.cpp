@@ -480,7 +480,7 @@ Status summarize(const CardReport& r, int captured_channels) {
             audio += f.channels ? describe_audio(f) : std::string("? ch");
         }
     }
-    s.text = ptp + " \xC2\xB7 " + audio;
+    s.text = r.flows.empty() ? ptp : ptp + " \xC2\xB7 " + audio;   // no list of flows: nothing to say of them
 
     // Warnings.
     for (const auto& a : s.audio)

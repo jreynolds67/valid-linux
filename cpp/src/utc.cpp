@@ -1,9 +1,12 @@
 #include "valid/utc.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <ctime>
+#include <limits>
 #include <memory>
 
 #ifdef _WIN32
@@ -62,12 +65,24 @@ void put64(unsigned char* p, std::uint64_t v) {
     for (int i = 7; i >= 0; --i, v >>= 8) p[i] = static_cast<unsigned char>(v & 0xff);
 }
 
-// A PC's clock drifts by a few ppm against the server: 5.5 measured on the
-// appliance. Counted against an older reply, however short its round trip.
-constexpr double kDrift = 6e-6;
-// More than the clocks can come apart by drift or slewing (which Windows and
-// ntpd do at up to 500 ppm) and the replies' own errors: it was stepped.
-constexpr double kSlew = 500e-6, kStepSlackS = 0.0005;
+// A PC's counter drifts against the server: 9 to 12 ppm on the PC with the
+// DeckLink, and up to 50 on any that is not known. Counted against an older reply,
+// however short its round trip, until the rate is learned; then what the rate can
+// still be off by.
+constexpr double kDrift = 50e-6, kDriftLearned = 1e-6;
+// The rate is learned from the latest replies that settle it to kRateGoal, at
+// most kRateReplies (over an hour), and used once it is settled to kRateMax. On
+// the appliance's network that takes three minutes. A reply's offset is taken
+// to be uncertain by a quarter of its round trip: a constant asymmetry of the
+// way there and back does not touch the rate.
+constexpr double kRateGoal = 0.25e-6, kRateMax = 1e-6;
+constexpr std::size_t kRateReplies = 64;
+constexpr double kRateFloorS = 20e-6, kLineSlackS = 0.0002;
+constexpr double kRateLimit = 200e-6;      // no working PC's counter is this far off
+// More than the two can come apart by the counter's rate and the replies' own
+// errors: one of them was stepped. A learned rate can still wander a little,
+// with the temperature.
+constexpr double kWander = 5e-6, kStepSlackS = 0.0005;
 // After a change of server its replies are used once one is as good as the
 // one in use, or a round trip is this short, or this many came.
 constexpr double kShortTripS = 0.002;
@@ -76,17 +91,46 @@ constexpr int kFastReplies = 8;
 
 double age_s(const Sample& s, std::int64_t now_ns) { return std::fabs(static_cast<double>(now_ns - s.at_ns)) / 1e9; }
 // How far off a reply's offset can be by now.
-double error_s(const Sample& s, std::int64_t now_ns) { return s.delay_s / 2 + kDrift * age_s(s, now_ns); }
-bool stepped(const Sample& was, const Sample& now) {
-    return std::fabs(now.offset_s - was.offset_s) >
-           (now.delay_s + was.delay_s) / 2 + kSlew * age_s(was, now.at_ns) + kStepSlackS;
+double error_s(const Sample& s, std::int64_t now_ns, bool rate_known) {
+    return s.delay_s / 2 + (rate_known ? kDriftLearned : kDrift) * age_s(s, now_ns);
+}
+bool stepped(const Sample& was, const Sample& now, std::optional<double> rate) {
+    const double age = static_cast<double>(now.at_ns - was.at_ns) / 1e9;
+    return std::fabs(now.offset_s - was.offset_s - rate.value_or(0) * age) >
+           (now.delay_s + was.delay_s) / 2 + (rate ? kWander : kRateLimit) * std::fabs(age) + kStepSlackS;
 }
 
 }  // namespace
 
-std::int64_t system_ns() {
+namespace {
+
+std::atomic<std::int64_t (*)()> g_os_clock{nullptr};
+
+// A counter nothing corrects. Windows: QueryPerformanceCounter. Elsewhere
+// steady_clock can follow the corrections of the system clock's rate, so the
+// raw one where there is one.
+std::int64_t counter_ns() {
+#if defined(CLOCK_MONOTONIC_RAW)
+    timespec ts{};
+    if (clock_gettime(CLOCK_MONOTONIC_RAW, &ts) == 0) return ts.tv_sec * std::int64_t{1'000'000'000} + ts.tv_nsec;
+#endif
+    using namespace std::chrono;
+    return duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
+}  // namespace
+
+std::int64_t os_ns() {
+    if (const auto f = g_os_clock.load()) return f();
     using namespace std::chrono;
     return duration_cast<nanoseconds>(system_clock::now().time_since_epoch()).count();
+}
+
+void set_os_clock(std::int64_t (*now)()) { g_os_clock.store(now); }
+
+std::int64_t system_ns() {
+    static const std::int64_t at_first = os_ns() - counter_ns();
+    return at_first + counter_ns();
 }
 
 Sample query(const std::string& server, double timeout_s) {
@@ -181,22 +225,30 @@ void Clock::set_servers(const std::string& primary, const std::string& fallback)
         primary_fails_ = 0;
         // The current correction stays until the new servers answer, so
         // the time doesn't jump back to the system clock meanwhile.
-        const double off = status_.offset_ms, delay = status_.delay_ms;
+        const double delay = status_.delay_ms;
         status_ = Status{};
         status_.delay_ms = delay;
         status_.server = primary;
         status_.primary = primary;
         status_.fallback = fallback;
-        status_.offset_ms = off;
         if (primary.empty()) {
-            offset_ns_.store(0, std::memory_order_relaxed);
             used_.reset();
+            trend_.clear();
+            rate_known_ = false;
+            ntp_rate_ = 0;
+            if (from_ == From::Ntp) {
+                from_ = From::Os;
+                const std::int64_t now = system_ns();
+                go_by(now, now, 0, now);
+            }
+            follow_os();
         }
     }
     cv_.notify_all();
 }
 
 Clock::~Clock() {
+    card_.reset();
     {
         std::lock_guard lk(mu_);
         stop_ = true;
@@ -205,14 +257,142 @@ Clock::~Clock() {
     if (thread_.joinable()) thread_.join();
 }
 
-std::int64_t Clock::now_ns() const { return system_ns() + offset_ns_.load(std::memory_order_relaxed); }
+std::int64_t Clock::Map::paced(std::int64_t system) const {
+    return system + gained_ns + std::llround(rate * static_cast<double>(system - since_ns));
+}
+
+Clock::Map Clock::map() const {
+    for (;;) {
+        const auto seq = map_seq_.load();
+        Map m;
+        m.since_ns = map_since_.load();
+        m.gained_ns = map_gained_.load();
+        m.offset_ns = map_offset_.load();
+        m.rate = map_rate_.load();
+        if (seq % 2 == 0 && map_seq_.load() == seq) return m;
+    }
+}
+
+void Clock::set_map(const Map& m) {
+    ++map_seq_;
+    map_since_ = m.since_ns;
+    map_gained_ = m.gained_ns;
+    map_offset_ = m.offset_ns;
+    map_rate_ = m.rate;
+    ++map_seq_;
+}
+
+std::int64_t Clock::paced_ns(std::int64_t system) const { return map().paced(system); }
+
+std::int64_t Clock::to_utc(std::int64_t system) const {
+    const Map m = map();
+    return m.paced(system) + m.offset_ns;
+}
+
+std::int64_t Clock::now_ns() const { return to_utc(system_ns()); }
+
+void Clock::go_by(std::int64_t at, std::int64_t utc, double rate, std::int64_t now) {
+    // What was paced before stays as it was.
+    Map m = map();
+    const std::int64_t paced = m.paced(now);
+    m.since_ns = now;
+    m.gained_ns = paced - now;
+    m.rate = rate;
+    m.offset_ns = utc + (now - at) + std::llround(rate * static_cast<double>(now - at)) - paced;
+    set_map(m);
+}
+
+void Clock::use_card(std::unique_ptr<ptp::CardClock> card, const ptp::Settings& settings, bool start) {
+    hold_ppm_ = settings.hold_ppm;
+    card_ = std::make_unique<ptp::Follower>(
+        std::move(card), settings, [this](const ptp::Fix& f) { feed_ptp(f); },
+        [this] {
+            std::lock_guard lk(mu_);
+            if (from_ == From::Ptp) from_ = From::PtpHeld;
+            choose(system_ns());
+        });
+    if (start) card_->start();
+}
+
+void Clock::feed_ptp(const ptp::Fix& f) {
+    std::lock_guard lk(mu_);
+    fix_ = f;
+    from_ = From::Ptp;
+    go_by(f.system_ns, f.tai_ns - kTaiMinusUtcNs, f.rate, f.system_ns);
+}
+
+double Clock::ptp_error_s(std::int64_t now) const {
+    const double held = from_ == From::Ptp ? 0 : std::fabs(static_cast<double>(now - fix_->system_ns)) * 1e-9;
+    return fix_->error_ns * 1e-9 + hold_ppm_ * 1e-6 * held;
+}
+
+double Clock::ntp_error_s(std::int64_t now) const {
+    return used_ ? error_s(*used_, now, rate_known_) : std::numeric_limits<double>::infinity();
+}
+
+void Clock::choose(std::int64_t now) {
+    if (from_ != From::PtpHeld || ntp_error_s(now) >= ptp_error_s(now)) return;
+    from_ = From::Ntp;
+    go_by(used_->at_ns, used_->at_ns + std::llround(used_->offset_s * 1e9), ntp_rate_, now);
+}
+
+void Clock::follow_os() {
+    if (used_ || from_ != From::Os) return;
+    Map m = map();
+    const std::int64_t os = os_ns();
+    m.offset_ns = os - m.paced(system_ns());
+    set_map(m);
+}
+
+// The slope of the replies' offsets, by least squares.
+void Clock::learn_rate() {
+    double sw = 0, st = 0, so = 0, stt = 0, sto = 0, error = 1, slope = 0;
+    const std::int64_t t0 = trend_.back().at_ns;
+    std::size_t n = 0;
+    for (auto it = trend_.rbegin(); it != trend_.rend() && error > kRateGoal; ++it) {
+        const double t = static_cast<double>(it->at_ns - t0) / 1e9, o = it->offset_s - trend_.back().offset_s;
+        const double sigma = kRateFloorS + it->delay_s / 4, w = 1 / (sigma * sigma);
+        sw += w;
+        st += w * t;
+        so += w * o;
+        stt += w * t * t;
+        sto += w * t * o;
+        const double spread = stt - st * st / sw;
+        if (++n < 3 || spread <= 0) continue;
+        error = 1 / std::sqrt(spread);
+        slope = (sto - st * so / sw) / spread;
+    }
+    while (trend_.size() > n) trend_.pop_front();
+    if (error > kRateMax || std::fabs(slope) > kRateLimit) return;
+    // They must lie on one line: a small step among them is not a rate.
+    const double level = (so - slope * st) / sw;
+    for (const Sample& s : trend_) {
+        const double t = static_cast<double>(s.at_ns - t0) / 1e9;
+        if (std::fabs(s.offset_s - trend_.back().offset_s - level - slope * t) <= s.delay_s / 2 + kLineSlackS) continue;
+        trend_.erase(trend_.begin(), trend_.end() - 1);
+        return;
+    }
+    ntp_rate_ = slope;
+    rate_known_ = true;
+}
 
 Status Clock::status() const {
     std::lock_guard lk(mu_);
     Status s = status_;
     s.synced = s.checked_ns != 0 && system_ns() - s.checked_ns < static_cast<std::int64_t>(4 * cfg_.interval_s * 1e9) &&
                history_.count(s.server) && !history_.at(s.server).empty();
-    if (used_) s.age_error_ms = 1e3 * kDrift * age_s(*used_, system_ns());
+    const std::int64_t now = system_ns();
+    s.offset_ms = static_cast<double>(to_utc(now) - now) / 1e6;
+    s.os_offset_ms = static_cast<double>(now_ns() - os_ns()) / 1e6;
+    if (fix_ && from_ != From::Ntp) s.counter_ppm = -1e6 * map().rate;
+    else if (rate_known_) s.counter_ppm = -1e6 * ntp_rate_;
+    s.from = from_;
+    if (from_ == From::Ptp || from_ == From::PtpHeld) {
+        s.ptp_error_ms = 1e3 * ptp_error_s(now);
+        if (used_ && s.synced)
+            s.ptp_minus_ntp_ms = static_cast<double>(to_utc(now) - now - std::llround(used_->offset_s * 1e9)) * 1e-6 - 1e-6 * ntp_rate_ * static_cast<double>(now - used_->at_ns);
+    }
+    if (used_) s.age_error_ms = 1e3 * (rate_known_ ? kDriftLearned : kDrift) * age_s(*used_, now);
     return s;
 }
 
@@ -235,24 +415,39 @@ void Clock::feed_from(const Sample& s, const std::string& server) {
         return;
     }
     auto& recent = history_[server];
-    // This machine's clock was stepped since: what came before is void.
-    std::erase_if(recent, [&](const Sample& r) { return stepped(r, s); });
+    // A step: what came before is void. The rate goes on, but as one to be
+    // learned again, so that a wrong one can't keep calling every reply a step.
+    if (server != trend_server_) trend_.clear();
+    std::optional<double> rate = rate_known_ ? std::optional(ntp_rate_) : std::nullopt;
+    if (!trend_.empty() && stepped(trend_.back(), s, rate)) {
+        trend_.clear();
+        rate_known_ = false;
+    }
+    std::erase_if(recent, [&](const Sample& r) { return stepped(r, s, rate); });
     recent.push_back(s);
+    // The counter's rate holds against any server, so what is learned stays
+    // until this one has taught it too.
+    trend_server_ = server;
+    trend_.push_back(s);
+    while (trend_.size() > kRateReplies) trend_.pop_front();
     while (recent.size() > 8) recent.pop_front();
     ++replies_[server];
     status_.checked_ns = s.at_ns;
     // The shortest round trip has the least room for asymmetry; an old one
     // leaves room for drift instead.
     const auto best = *std::min_element(recent.begin(), recent.end(), [&](const Sample& x, const Sample& y) {
-        return error_s(x, s.at_ns) < error_s(y, s.at_ns);
+        return error_s(x, s.at_ns, rate_known_) < error_s(y, s.at_ns, rate_known_);
     });
     // A new server's first replies can be far worse than what is in use.
-    if (used_ && !stepped(*used_, s) && replies_[server] < kTrustReplies && best.delay_s > kShortTripS &&
-        error_s(best, s.at_ns) > error_s(*used_, s.at_ns))
+    if (used_ && !stepped(*used_, s, rate) && replies_[server] < kTrustReplies && best.delay_s > kShortTripS &&
+        error_s(best, s.at_ns, rate_known_) > error_s(*used_, s.at_ns, rate_known_))
         return;
     used_ = best;
-    offset_ns_.store(static_cast<std::int64_t>(std::llround(best.offset_s * 1e9)), std::memory_order_relaxed);
-    status_.offset_ms = best.offset_s * 1000;
+    learn_rate();
+    // `best` was right when it came; from there on the counter's rate counts.
+    if (from_ == From::Os) from_ = From::Ntp;
+    if (from_ == From::Ntp) go_by(best.at_ns, best.at_ns + std::llround(best.offset_s * 1e9), ntp_rate_, s.at_ns);
+    else choose(s.at_ns);
     status_.delay_ms = best.delay_s * 1000;
     status_.stratum = best.stratum;
 }
@@ -263,8 +458,10 @@ void Clock::run() {
         const unsigned long gen = generation_;
         const std::string primary = cfg_.ntp_server, fallback = cfg_.fallback_server;
         const double timeout = cfg_.timeout_s;
-        if (primary.empty()) {   // NTP off: wait for set_servers()
-            cv_.wait(lk, [&] { return stop_ || generation_ != gen; });
+        if (primary.empty()) {   // NTP off: until set_servers()
+            follow_os();
+            // Often enough that a counter 50 ppm off stays within 0.05 ms of it.
+            cv_.wait_for(lk, std::chrono::seconds(1), [&] { return stop_ || generation_ != gen; });
             continue;
         }
         const int fails_before = primary_fails_;
@@ -289,6 +486,8 @@ void Clock::run() {
         if (generation_ != gen) continue;   // servers changed meanwhile: ask the new ones
         primary_fails_ = fails;
         feed_from(s, used);
+        follow_os();   // until the first reply
+        choose(system_ns());
         // Every 5 s (NIST refuses clients asking more often than every 4 s)
         // until 8 good replies are in, so the shortest round trip among them
         // (the one used, and what the clock quality is scored on) is found
@@ -339,14 +538,24 @@ int score(const Quality& q) {
     return s;
 }
 
-Quality quality(const Status& ntp, const std::optional<PtpLock>& ptp) {
+const char* from_name(From f) {
+    switch (f) {
+        case From::Os: return "os";
+        case From::Ntp: return "ntp";
+        case From::Ptp: return "ptp";
+        case From::PtpHeld: return "ptp_held";
+    }
+    return "?";
+}
+
+Quality quality(const Status& s) {
     Quality q;
-    if (ptp && ptp->locked) {
-        q.kind = Quality::Kind::Ptp;
-        if (ptp->margin_ns) q.error_s = *ptp->margin_ns * 1e-9;
-    } else if (!ntp.server.empty() && ntp.synced) {
+    if (s.from == From::Ptp || s.from == From::PtpHeld) {
+        q.kind = s.from == From::Ptp ? Quality::Kind::Ptp : Quality::Kind::Ntp;
+        q.error_s = s.ptp_error_ms * 1e-3;
+    } else if (!s.server.empty() && s.synced) {
         q.kind = Quality::Kind::Ntp;
-        q.error_s = (0.5 * ntp.delay_ms + ntp.age_error_ms) * 1e-3;
+        q.error_s = (0.5 * s.delay_ms + s.age_error_ms) * 1e-3;
     }
     return q;
 }

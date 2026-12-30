@@ -907,6 +907,7 @@ void Node::apply(End& e) {
 }
 
 double Node::tick() {
+    if (opt_.clock) set_clock(opt_.clock());
     std::lock_guard<std::mutex> lk(m_);
     double next = 0.1;
     for (auto& e : ends_) {

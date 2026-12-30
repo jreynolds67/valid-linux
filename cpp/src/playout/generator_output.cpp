@@ -288,15 +288,18 @@ void GeneratorOutput::schedule(std::int64_t k) {
 }
 
 void GeneratorOutput::note_rtp(std::int64_t k, std::uint32_t rtp) {
-    // Frame k started leaving at this PTP time: frame 0's UTC follows. RTP
-    // ticks are 11 us, so the anchor moves only past kPtpSlackNs (a real
-    // step), keeping the codes' T steady frame to frame.
+    // Frame k started leaving at this PTP time: frame 0's UTC follows. A stamp
+    // is cut off to a whole tick, so it says that frame 0 was then or up to one
+    // tick (11 us) later. What fits all stamps so far stays, which keeps the
+    // codes' T steady; it moves by no more than a new stamp asks for.
     const std::int64_t now = opt_.utc_now();
     const auto k_ns = static_cast<std::int64_t>(
         std::llround(static_cast<long double>(k) * 1e9L * mode_.fps_den / mode_.fps_num));
     const std::int64_t f0 = utc::rtp90k_to_utc_ns(rtp, now) - k_ns;
     const std::int64_t was = ptp_frame0_.load();
-    if (was == 0 || std::llabs(f0 - was) > kPtpSlackNs) ptp_frame0_.store(f0);
+    if (was == 0) ptp_frame0_.store(f0);
+    else if (f0 > was + kStampRoundingNs) ptp_frame0_.store(f0 - kStampRoundingNs);
+    else if (f0 + kStampNs < was - kStampRoundingNs) ptp_frame0_.store(f0 + kStampNs + kStampRoundingNs);
     ptp_seen_ns_.store(now);
 }
 
@@ -322,7 +325,7 @@ void GeneratorOutput::note_done(std::int64_t k) {
     if (done_base_ == 0) done_base_ = *est;
     const std::int64_t f0 = start_frame0_.load() + (*est - done_base_);
     const std::int64_t was = clk_frame0_.load();
-    if (was == 0 || std::llabs(f0 - was) > kUtcSlackNs) clk_frame0_.store(f0);
+    if (f0 != was) clk_frame0_.store(f0);
 }
 
 std::optional<std::int64_t> GeneratorOutput::frame0_utc() {
@@ -345,21 +348,20 @@ std::optional<std::int64_t> GeneratorOutput::frame0_utc() {
 void GeneratorOutput::sync_time(std::int64_t k) {
     if (k - synced_checked_k_ < 60) return;
     // Once a second: PTP from the card's RTP stamps while they keep
-    // coming, else the process clock (NTP).
+    // coming and its clock is locked, else the process clock.
     const std::int64_t seen = ptp_seen_ns_.load();
-    qr_ptp_ = seen != 0 && opt_.utc_now() - seen < kPtpStaleNs;
+    qr_ptp_ = seen != 0 && opt_.utc_now() - seen < kPtpStaleNs && (!opt_.ptp_good || opt_.ptp_good());
     if (qr_ptp_) {
         qr_frame0_ = ptp_frame0_.load();
-        qr_streamed_ = false;
         qr_status_ = gen::qr_clock_status({utc::Quality::Kind::Ptp, std::nullopt});
     } else {
         if (const auto f0 = frame0_utc()) {
-            if (!qr_streamed_ || std::llabs(*f0 - qr_frame0_) > kUtcSlackNs) qr_frame0_ = *f0;
-            qr_streamed_ = true;
+            // As it is: the beacon holds T through an event. Holding it here
+            // until it was 0.2 ms off left T 0.1 ms behind.
+            qr_frame0_ = *f0;
         } else {
             const std::int64_t followed = clk_frame0_.load();
             qr_frame0_ = followed != 0 ? followed : utc_frame0_;
-            qr_streamed_ = false;
         }
         qr_status_ = gen::qr_clock_status(opt_.utc_quality());
     }
@@ -490,7 +492,6 @@ bool GeneratorOutput::open_again() {
             ptp_seen_ns_ = 0;
             clk_frame0_ = 0;
             qr_frame0_ = 0;
-            qr_streamed_ = false;
             synced_checked_k_ = -1000000;
             {
                 std::lock_guard<std::mutex> lk(done_mu_);

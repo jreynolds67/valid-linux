@@ -15,7 +15,6 @@ namespace {
 
 // Lag behind real time beyond which pacing re-anchors to now.
 constexpr double kMaxLagS = 0.5;
-constexpr std::int64_t kUtcSlackNs = 200'000;   // re-anchor the QR's T past this
 
 double wall_now() {
     using namespace std::chrono;
@@ -582,11 +581,11 @@ source::Unit LoopbackSource::next() {
         // slews (the OS's own time sync), frame 0's UTC follows: the
         // earliest send time over 10 s (wake-up delay is never negative;
         // the same window as the reader's input timeline, so after a clock
-        // step both sides move together), moved only past kUtcSlackNs. The
+        // step both sides move together). The
         // beacon holds each event's T, so a move never redraws the code
         // mid-slot (audit 4, F1).
         utc_sent_.observe(t, opt_.utc_now());
-        if (const auto f0 = utc_sent_.to_utc(0); f0 && std::llabs(*f0 - utc_frame0_) > kUtcSlackNs) utc_frame0_ = *f0;
+        if (const auto f0 = utc_sent_.to_utc(0); f0) utc_frame0_ = *f0;
     }
     paint(active_->gen.ring_phase_of(k_));
     if (active_->gen.config().show_qr) {

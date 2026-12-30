@@ -1,5 +1,7 @@
 #include "valid/net/receiver.hpp"
 
+#include "valid/utc.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -41,6 +43,13 @@ std::optional<std::pair<int, int>> rate_of(const std::deque<std::int64_t>& stamp
         if (hi - lo <= kPictureJumpTicks + 1) return std::pair{num, den};
     }
     return std::nullopt;
+}
+
+constexpr std::int64_t kAskPtpNs = 100000000;
+
+std::optional<long long> margin(const ptp::State& s) {
+    if (!s.facts.offset_ns) return std::nullopt;
+    return std::llround(*s.facts.offset_ns);
 }
 
 // The grid is that of whole frames: of an interlaced format, twice as long.
@@ -99,6 +108,7 @@ void Receiver::follow(std::int64_t ticks, const Picture& p) {
     jump("input format changed to " + fmt_.video_key(), picture_time(ticks));
     out_.back().u.format = fmt_;
     timer_ = timer_for(fmt_);
+    timer_.set_ptp(ptp_locked_, ptp_margin_ns_);
     x0_.reset();
     last_n_ = -1;
 }
@@ -279,6 +289,12 @@ void Receiver::picture(const Picture& p) {
     out_.push_back(std::move(i));   // a vector keeps its storage when moved: the frame's pointers hold
 }
 
+void Receiver::ptp(std::optional<bool> locked, std::optional<long long> margin_ns) {
+    ptp_locked_ = locked;
+    ptp_margin_ns_ = margin_ns;
+    timer_.set_ptp(locked, margin_ns);
+}
+
 void Receiver::switched(const std::string& why) {
     held_.clear();   // of the old source
     flush();
@@ -329,6 +345,14 @@ source::Unit NetSource::next() {
             return end;
         }
         port_->want_color(want_color());
+        if (const auto* card = utc::process_clock().card()) {
+            const std::int64_t now = utc::system_ns();
+            if (now - asked_ptp_ns_ > kAskPtpNs) {
+                asked_ptp_ns_ = now;
+                const auto s = card->state();
+                rx_.ptp(s.locked, margin(s));
+            }
+        }
         if (!port_->feed(rx_)) {
             ended_ = true;
             rx_.finish();
@@ -338,6 +362,20 @@ source::Unit NetSource::next() {
         transport_ = rx_.transport();
         paths_ = port_->paths();
     }
+}
+
+std::optional<st2110::CardReport> NetSource::ip_report() const {
+    const auto* card = utc::process_clock().card();
+    if (!card) return std::nullopt;
+    const auto s = card->state();
+    st2110::CardReport r;
+    r.ip = true;
+    r.ptp.available = true;
+    r.ptp.locked = s.locked;
+    r.ptp.margin_ns = margin(s);
+    r.ptp.loss_of_lock = s.losses;
+    r.ptp.grandmaster = s.facts.grandmaster;
+    return r;
 }
 
 std::optional<Paths> NetSource::paths() const {
