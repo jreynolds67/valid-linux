@@ -728,6 +728,9 @@ were not available to test.
 
 ## 6.9 DeckLink IP HD Optical: a short break displaces the sound (2026-12-24)
 
+*This version of VALID, for Linux, no longer checks or reopens an input because
+a reading moved. 6.9, 6.16, 6.19 and 6.21 describe the DeckLink version.*
+
 **The fault.** After an input was reopened, now and then every channel read
 the same few tens of milliseconds wrong, LOCKED, until something else
 restarted the input.
@@ -926,11 +929,9 @@ loop. The switch port counted no errors or drops. The card is the likely
 cause, but that is not proven.
 
 It upset the tone and gap fits: on one source 4 channels never locked. The
-packets are now found and redrawn before the measurement
-(`repeat_repair.hpp`), after which all 16 did, with 216 repairs in 80 s.
-The Status tab shows the count, and a steadily rising one is normal. Sound
-that itself repeats every 64 ms, such as a steady 1 kHz tone, hides the
-fault, so it is left alone there.
+packets were found and redrawn before the measurement, after which all 16
+did, with 216 repairs in 80 s. This version of VALID, for Linux, no longer
+does it: it measures the sound as it arrives.
 
 **A late callback loses a frame of sound.** When the PC is busy the SDK's
 callback can run late. The next one follows about 1 ms later with a picture
