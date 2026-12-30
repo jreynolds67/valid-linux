@@ -202,6 +202,7 @@
   .vt td.vt-n { text-align: right; width: 1%; }
   .ntp-grid { display: grid; grid-template-columns: max-content minmax(0, 22em); gap: 6px 12px; align-items: center; margin: 6px 0; }
   .ntp-grid input { font: inherit; padding: 2px 6px; }
+  .ntp-grid input[type=time] { width: max-content; color-scheme: dark; }
   .vt td.vt-ref { width: 1%; }
   .vt td, .vt th, .vt td.vt-fmt, .vt th.vt-fmt, .vt td.vt-time, .vt th.vt-time { text-align: center; }
   .vt td.vt-n { text-align: right; }
@@ -767,6 +768,8 @@
     </section>
     <section class="card set-panel" id="tab-clock" role="tabpanel" aria-labelledby="tabb-clock" hidden>
       <h3 class="gen-sub">Time servers (NTP) <span class="meta" id="ntp-live" data-help="ntp_live"></span></h3>
+      <div id="clock-lock"></div>
+      <div id="clock-body">
       <div class="ntp-grid">
         <label for="ntp-primary" data-help="ntp_primary">Primary</label><input type="text" id="ntp-primary" data-help="ntp_primary" spellcheck="false" autocomplete="off">
         <label for="ntp-fallback" data-help="ntp_fallback">Fallback</label><input type="text" id="ntp-fallback" data-help="ntp_fallback" spellcheck="false" autocomplete="off">
@@ -774,6 +777,13 @@
       <div class="gen-actions"><button type="button" class="ctl" id="ntp-save" data-help="ntp_save">Save</button>
         <button type="button" class="ctl" id="ntp-reset" data-help="ntp_reset">Reset</button></div>
       <div id="ntp-msg" class="ctl-note"></div>
+      <h3 class="gen-sub">Timecode</h3>
+      <div class="ntp-grid">
+        <label for="jam-time" data-help="jam_time">Jam sync time</label><input type="time" id="jam-time" data-help="jam_time" required>
+      </div>
+      <div class="gen-actions"><button type="button" class="ctl" id="jam-save" data-help="jam_save">Save</button></div>
+      <div id="jam-msg" class="ctl-note"></div>
+      </div>
     </section>
     <section class="card set-panel" id="tab-events" role="tabpanel" aria-labelledby="tabb-events" hidden>
 
@@ -886,6 +896,11 @@
         <h3 class="gen-sub">QR code <span class="meta" id="qr-live"></span></h3>
         <div class="gen-actions" style="margin-top:0"><label class="qr-show" data-help="pic_qr"><input type="checkbox" id="qr-show"> Show QR</label></div>
         <div id="qr-msg" class="ctl-note"></div>
+        <div id="tc-box" hidden>
+        <h3 class="gen-sub">Timecode <span class="meta" id="tc-live"></span></h3>
+        <div class="gen-actions" style="margin-top:0"><label class="qr-show" data-help="gen_timecode"><input type="checkbox" id="tc-on"> Send timecode</label></div>
+        <div id="tc-msg" class="ctl-note"></div>
+        </div>
       </section>
       </div>
     </section>
@@ -1093,6 +1108,7 @@ function draw(s) {
   const out = s.output || {};
   const outBad = out.error ? `The generator output has stopped and is being started again: ${out.error}`
     : out.stream_off ? "Nothing leaves the generator output: the card refused to switch its stream on. It is tried again every few seconds."
+    : out.timecode_refused ? "The generator output runs, but the card does not send its timecode. It is tried again every few seconds."
     : out.early_start ? "The generator output may send its pictures one frame early. Restart VALID." : "";
   $("b-output").textContent = outBad;
   $("b-output").classList.toggle("show", !!outBad);
@@ -2046,7 +2062,7 @@ function genApplyServer(st, force) {
   }
   gen.lastSaved = { font: st.font, lines: st.lines };
   genEnsureFont(gen.draft.font);
-  genFonts(); genDraw(); genStatus(); offFromServer(false); toneFromServer(false); voiceFromServer(false); qrFromServer(); picFromServer();
+  genFonts(); genDraw(); genStatus(); offFromServer(false); toneFromServer(false); voiceFromServer(false); qrFromServer(); tcFromServer(); picFromServer();
 }
 
 async function loadGenerator() {
@@ -2106,19 +2122,19 @@ let pwWant = null;  // change or question (unlocked), reset (locked): asked for 
 function pwMessage(text, cls) { const m = $("pw-msg"); m.textContent = text; m.className = "ctl-note " + (cls || ""); }
 function pwClear() { for (const id of PW_FIELDS) if ("value" in $(id)) $(id).value = ""; pwMessage(""); }
 function genGate() {
-  const a = pwAccess, pw = a.mode === "password", inNames = setTab === "analyzer";
-  $(inNames ? "names-lock" : "gen-lock-home").append($("gen-lock"));
+  const a = pwAccess, pw = a.mode === "password", inNames = setTab === "analyzer", inClock = setTab === "clock";
+  $(inNames ? "names-lock" : inClock ? "clock-lock" : "gen-lock-home").append($("gen-lock"));
   if (pwWant && (pwWant === "reset" ? a.allowed || !a.question : !a.allowed)) pwWant = null;
   const locked = pw && (!a.allowed || !!pwWant);
   if (a.allowed) names.unlocking = false;
-  $("gen-lock").hidden = !locked || (inNames && !names.unlocking); $("gen-body").hidden = locked;
+  $("gen-lock").hidden = !locked || (inNames && !names.unlocking); $("gen-body").hidden = $("clock-body").hidden = locked;
   $("pw-setq").hidden = $("pw-change").hidden = $("pw-lock").hidden = !pw;
   if (!locked) { pwMode = null; return; }
   const mode = pwWant || (a.password_set ? "unlock" : "set"), m = PW_MODES[mode];
   const usable = mode !== "set" || a.can_set;
   if (mode !== pwMode) { pwClear(); if (mode === "question") $("pw-question").value = a.question || ""; }
   pwMode = mode;
-  $("pw-title").textContent = inNames && mode !== "reset" ? "Password" : m.title; $("pw-ok").textContent = m.ok;
+  $("pw-title").textContent = (inNames || inClock) && mode !== "reset" ? "Password" : m.title; $("pw-ok").textContent = m.ok;
   $("pw-asked").textContent = a.question || "";
   document.querySelector('label[for="pw-new"]').textContent = mode === "change" || mode === "reset" ? "New password" : "Password";
   $("pw-new").autocomplete = mode === "unlock" ? "current-password" : "new-password";
@@ -2445,6 +2461,23 @@ $("qr-show").addEventListener("change", async () => {
   if (!d) { m.textContent = $("gen-msg").textContent; m.className = "ctl-note err"; box.checked = !box.checked; return; }
   m.textContent = box.checked ? "QR code shown." : "QR code hidden."; m.className = "ctl-note ok";
 });
+// Timecode beside the picture: only a card's output can carry it.
+function tcFromServer() {
+  const g = gen.server, box = $("tc-on");
+  $("tc-box").hidden = !g || !g.live_timecode;
+  if ($("tc-box").hidden) return;
+  if (!box.dataset.sending) box.checked = !!g.timecode;
+  box.disabled = !gen.allowed;
+  $("tc-live").textContent = `applied live to the ${g.live}`;
+}
+$("tc-on").addEventListener("change", async () => {
+  const box = $("tc-on"), m = $("tc-msg");
+  box.dataset.sending = "1";
+  const d = await genSend("PUT", "api/generator/timecode", { on: box.checked });
+  delete box.dataset.sending;
+  if (!d) { m.textContent = $("gen-msg").textContent; m.className = "ctl-note err"; box.checked = !box.checked; return; }
+  m.textContent = box.checked ? "Timecode on." : "Timecode off."; m.className = "ctl-note ok";
+});
 // Voice idents (MatchBox manual 7.2.2-7.2.4): group intros, then each
 // channel's name, staggered in channel order within a group.
 const voice = { draft: null, dirty: false };
@@ -2753,8 +2786,11 @@ function tabAvailable(t) { return !$("tabb-" + t).hidden; }
 // Time servers (Settings › Clock): GET/PUT/DELETE /api/clock.
 async function ntpLoad() {
   try {
-    const r = await fetch("api/clock", { cache: "no-store" });
-    if (r.ok) ntpShow(await r.json(), true);
+    const r = await fetch("api/clock", { cache: "no-store", headers: genHeaders() });
+    if (!r.ok) return;
+    const d = await r.json();
+    pwAccess = d.access; genGate();
+    ntpShow(d, true); jamShow(d); $("jam-msg").textContent = "";
   } catch (e) { /* retried when the tab opens again */ }
 }
 function ntpShow(d, fill) {
@@ -2765,13 +2801,33 @@ function ntpShow(d, fill) {
   $("ntp-reset").title = `Primary ${d.config_ntp_server || "none"}, fallback ${d.config_fallback_server || "none"}`;
   if (!d.can_save) $("ntp-msg").textContent = "No settings file is configured: changes last until the analyzer restarts.";
 }
-async function ntpSend(method, body) {
-  const headers = { "Content-Type": "application/json" };
+// Sends a change of the Clock tab; null when it was not taken, and `msg` says why.
+async function clockSend(method, body, msg) {
   let r;
-  try { r = await fetch("api/clock", { method, headers, body: body ? JSON.stringify(body) : undefined }); }
-  catch (e) { $("ntp-msg").textContent = "Not sent: no connection to the analyzer."; return; }
+  try { r = await fetch("api/clock", { method, headers: genHeaders(), body: body ? JSON.stringify(body) : undefined }); }
+  catch (e) { msg.textContent = "Not sent: no connection to the analyzer."; return null; }
   const d = await r.json().catch(() => ({}));
-  if (!r.ok) { $("ntp-msg").textContent = `Refused: ${d.error || r.status}`; return; }
+  if (r.status === 401 && genPassworded()) {  // locked meanwhile (analyzer restarted, password changed)
+    sessionStorage.removeItem(GEN_TOKEN);
+    await loadAccess();
+    pwMessage("Locked. Unlock to continue; your changes are kept.", "err"); pwFocus();
+    return null;
+  }
+  if (!r.ok) { msg.textContent = `Refused: ${d.error || r.status}`; return null; }
+  return d;
+}
+function jamShow(d) { $("jam-time").value = d.timecode_jam_time || "00:00"; }
+$("jam-save").addEventListener("click", async () => {
+  const at = $("jam-time").value, msg = $("jam-msg");
+  if (!at) { msg.textContent = "Enter hours and minutes."; return; }
+  const d = await clockSend("PUT", { timecode_jam_time: at.slice(0, 5) }, msg);
+  if (!d) return;
+  jamShow(d);
+  msg.textContent = "Saved. A running timecode follows at once and can jump by a few frames.";
+});
+async function ntpSend(method, body) {
+  const d = await clockSend(method, body, $("ntp-msg"));
+  if (!d) return;
   ntpShow(d, true);
   $("ntp-msg").textContent = method === "DELETE" ? "Back to the default servers. Syncing…" : "Saved. Syncing…";
 }
@@ -2795,7 +2851,7 @@ function showTab(t) {
   remember("valid.settings.tab", t);
   if (t === "columns") loadColumns();
   else if (t === "analyzer") namesLoad();
-  else if (t === "clock") ntpLoad();
+  else if (t === "clock") ntpLoad().then(pwFocus);
   else if (t === "events") eventsSeen();
   else if (t === "generator") { showGenTab(genTab); pwFocus(); }
 }
@@ -3161,20 +3217,22 @@ const TIPS = {
     It affects only Latency and its (n/5) score, where a nearby server scores higher than one on the internet. Lip sync does not use it.`],
   ntp_fallback: ["Fallback time server", `The NTP server used when the primary stops answering, ideally a second one on your network. Leave it blank for none. Like the primary, it affects only Latency.`],
   ntp_save: ["Save", `Switches to these servers now. It may say “not synced” for a few seconds while the new server answers.`],
+  jam_time: ["Jam sync time", `The time of day when the generator's timecode is set to the exact time. Drop-frame timecode gains a few frames a day, so house timecode is set again once a day as well. Use the jam sync time of your house timecode, and the two agree all day. It is local time by this PC's clock, normally 00:00.`],
+  jam_save: ["Save", `Keeps this time, also when the analyzer restarts. A running timecode follows at once and can jump by a few frames. The picture, the sound and the readings do not change.`],
   ntp_reset: ["Reset", `Goes back to the servers in the config file.`],
   // Settings › Events
   events: ["Events", `What the analyzer has noticed, newest first, with times in UTC: locks, losses, changes in offset, and settings changed by operators. It goes quiet once every channel is locked. Repeated losses point to an unstable source.`],
   // Generator password
   pw_asked: ["Security question", `The question chosen for this password. Answer it to set a new one.`],
   pw_current: ["Current password", `The generator password in use now.`],
-  pw_new: ["Password", `Unlocks the generator settings and channel names in this browser tab. Everything else on the page is open to everyone.`],
+  pw_new: ["Password", `Unlocks the generator settings, the clock settings and the channel names in this browser tab. Everything else on the page is open to everyone.`],
   pw_again: ["Repeat password", `The same password again, to catch typing mistakes.`],
   pw_question: ["Security question", `What Forgot password will ask. Anyone who opens this page can read it, so do not put the answer in it.`],
   pw_answer: ["Answer", `The answer to the security question. Upper and lower case do not matter.`],
   pw_forgot: ["Forgot password", `Sets a new password after you answer the security question.`],
   pw_setq: ["Security question", `Changes the question and answer used by Forgot password.`],
   pw_change: ["Change password", `Replaces the generator password. You need the current one.`],
-  pw_lock: ["Lock", `Locks the generator settings and channel names in this browser tab. The generator keeps running as it is.`],
+  pw_lock: ["Lock", `Locks the generator settings, the clock settings and the channel names in this browser tab. The generator keeps running as it is.`],
   // Generator › Text
   g_canvas: ["Text layout", `The text on the generated picture. Drag a line to move it, or a corner to resize it. It snaps to centers; hold Shift to place it freely.
     Keep text clear of the clock and the QR code, because covering them can disturb the timing. The picture changes when you save.`],
@@ -3223,6 +3281,8 @@ const TIPS = {
     BLITS tones need the BLITS ring for their full ±6 s range. Bounce and Off leave no clock hand to measure.`],
   pic_edges: ["Edge markers", `A thin dashed white line around the very edge of the picture, normally on. If a side is missing downstream, the picture was cropped or scaled. Timing does not use it.`],
   pic_qr: ["Show QR", `Puts a QR code in the picture with the source's identity and exact time, normally on. Without it there is no Latency, and Content cannot confirm that both inputs show the same source. Lip sync still works.`],
+  gen_timecode: ["Send timecode", `Sends the time of day as timecode in the ancillary data of the generator's output, normally off. It is drop-frame at 29.97 and 59.94, and follows the time server and this PC's time zone.
+    To match house timecode, set the same jam sync time in Settings › Clock. It does not change the picture, the sound or any reading.`],
 };
 
 // Our own tooltips instead of the browser's (Jack, Dec 17). Every title

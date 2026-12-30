@@ -20,6 +20,7 @@
 #include "valid/profile.hpp"
 #include "valid/raster_check.hpp"
 #include "valid/st2110.hpp"
+#include "valid/timecode.hpp"
 #include "valid/dsp.hpp"
 #include <set>
 #include "valid/live.hpp"
@@ -147,6 +148,7 @@ gen::GeneratorConfig parse_generator(const json::Value& in, const fs::path& base
         // "edge_dashes" is the older name of the edge markers switch.
         g.edge_markers = get_bool(in, "edge_markers", get_bool(in, "edge_dashes", true, where), where);
         g.show_qr = get_bool(in, "show_qr", true, where);
+        g.timecode = get_bool(in, "timecode", false, where);
         if (const auto* vo = in.find("voice")) g.audio.voice = idents::parse_voice(*vo);
     } catch (const std::exception& e) {
         throw std::runtime_error(where + ": " + e.what());
@@ -336,6 +338,13 @@ Config load_config(const std::string& path) {
         c.clock.ntp_server = k->string("ntp_server").value_or(c.clock.ntp_server);
         c.clock.fallback_server = k->string("fallback_server").value_or(c.clock.fallback_server);
         if (const auto f = k->string("settings_file")) clock_file = resolve(base, *f);
+        if (const auto j = k->string("timecode_jam_time")) {
+            try {
+                c.timecode_jam_min = timecode::parse_jam_time(*j);
+            } catch (const std::invalid_argument& e) {
+                throw std::runtime_error(path + ": " + e.what());
+            }
+        }
         c.clock.interval_s = k->number("interval_s").value_or(64.0);
         c.clock.max_delay_ms = k->number("max_delay_ms").value_or(250.0);
         if (c.clock.interval_s < 1 || c.clock.interval_s > 3600 || c.clock.max_delay_ms <= 0)
@@ -410,6 +419,7 @@ Config load_config(const std::string& path) {
             const auto saved = json::parse_file(clock_file);
             c.clock.ntp_server = saved.string("ntp_server").value_or(c.clock.ntp_server);
             c.clock.fallback_server = saved.string("fallback_server").value_or(c.clock.fallback_server);
+            if (const auto j = saved.string("timecode_jam_time")) c.timecode_jam_min = timecode::parse_jam_time(*j);
         } catch (const std::exception& e) {
             throw std::runtime_error(clock_file + ": " + e.what());
         }
@@ -558,6 +568,7 @@ std::unique_ptr<source::Source> open_source(const Config& cfg, const std::atomic
 }
 
 std::unique_ptr<decklink::GeneratorOutput> open_output(const Config& cfg) {
+    timecode::set_process_jam(cfg.timecode_jam_min);
     if (!cfg.output_enabled) return nullptr;
     decklink::PlayoutOptions o;
     o.device = cfg.output_device;
@@ -1540,7 +1551,7 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
             .add("refused", st.refused).add("reopens", st.reopens);
         if (st.error.empty()) o.add_null("error");
         else o.add("error", st.error);
-        o.add("stream_off", st.stream_off);
+        o.add("stream_off", st.stream_off).add("timecode", output->settings().timecode).add("timecode_refused", st.timecode_refused);
         if (st.send.timed)
             o.add("send_at_ms", st.send.at_ms, 2).add("sent", st.send.sent).add("missed_slots", st.send.missed_slots)
                 .add("starved", st.send.starved).add("restarts", st.send.restarts)
@@ -1961,6 +1972,8 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         if (st.stream_off != out_seen.stream_off)
             event(stream_t, st.stream_off ? "generator out: the card refused to switch its stream on, so nothing leaves it; it is tried again every few seconds"
                                           : "generator out: the card switched its stream on");
+        if (st.timecode_refused != out_seen.timecode_refused && st.timecode_refused)
+            event(stream_t, "generator out: the card does not send the timecode; it is tried again every few seconds");
         if (st.refused > out_seen.refused)
             event(stream_t, "generator out: the card refused " + std::to_string(st.refused - out_seen.refused) + " picture(s) (" +
                                 std::to_string(st.refused) + " in total)");

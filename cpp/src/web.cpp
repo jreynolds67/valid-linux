@@ -5,6 +5,7 @@
 #include "valid/json.hpp"
 #include "valid/low_priority.hpp"
 #include "valid/password.hpp"
+#include "valid/timecode.hpp"
 #include "valid/utc.hpp"
 #include "valid/write_file.hpp"
 
@@ -1150,6 +1151,29 @@ void Server::handle_generator(Client& c, const std::string& method, const std::s
         c.out = json_response(202, "Accepted", json::Object().add("ok", true).add("show_qr", show).str());
         return;
     }
+    if (path == "/api/generator/timecode" && (method == "PUT" || method == "POST")) {
+        if (!authorize_generator(c, content_type, origin, host, auth)) return;
+        bool on = false;
+        try {
+            const auto v = json::parse(body);
+            const auto* s = v.is_object() ? v.find("on") : nullptr;
+            if (!s || s->type() != json::Value::Type::Bool) {
+                c.out = json_response(400, "Bad Request", error_json("expected {\"on\": true|false}"));
+                return;
+            }
+            on = s->as_bool();
+        } catch (const json::ParseError&) {
+            c.out = json_response(400, "Bad Request", error_json("body is not JSON"));
+            return;
+        }
+        const std::string norm = json::Object().add("on", on).str();
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            gen_actions_.push_back({GeneratorAction::Kind::Timecode, norm, c.peer});
+        }
+        c.out = json_response(202, "Accepted", json::Object().add("ok", true).add("timecode", on).str());
+        return;
+    }
     if (path == "/api/generator/picture" && (method == "PUT" || method == "POST")) {
         if (!authorize_generator(c, content_type, origin, host, auth)) return;
         std::string circle;
@@ -1278,25 +1302,28 @@ bool valid_ntp_host(const std::string& h) {
 }
 
 std::string clock_settings_json(const utc::Status& st, const std::string& cfg_primary, const std::string& cfg_fallback,
-                                bool can_save) {
+                                bool can_save, const std::string& access) {
     json::Object o;
+    o.add_raw("access", access);
     o.add("ntp_server", st.primary).add("fallback_server", st.fallback).add("in_use", st.server)
         .add("on_fallback", st.on_fallback).add("synced", st.synced)
         .add("config_ntp_server", cfg_primary).add("config_fallback_server", cfg_fallback)
         .add("default_ntp_server", utc::kDefaultNtpServer).add("default_fallback_server", utc::kDefaultNtpFallback)
-        .add("can_save", can_save);
+        .add("timecode_jam_time", timecode::jam_time_text(timecode::process_jam())).add("can_save", can_save);
     if (st.error.empty()) o.add_null("error");
     else o.add("error", st.error);
     return o.str();
 }
 }  // namespace
 
+// Time servers and the timecode's jam time. A change names only what it changes;
+// DELETE goes back to the config's servers. The file holds what was set here.
 void Server::handle_clock(Client& c, const std::string& method, const std::string& body, const std::string& content_type,
-                          const std::string& origin, const std::string& host) {
+                          const std::string& origin, const std::string& host, const std::string& auth) {
     utc::Clock& clock = utc::process_clock();
     auto reply = [&] {
         return clock_settings_json(clock.status(), opt_.clock_config_primary, opt_.clock_config_fallback,
-                                   !opt_.clock_file.empty());
+                                   !opt_.clock_file.empty(), generator_access_json(auth, c.loopback && loopback_host(host)));
     };
     if (method == "GET" || method == "HEAD") {
         c.out = json_response(200, "OK", reply());
@@ -1306,20 +1333,24 @@ void Server::handle_clock(Client& c, const std::string& method, const std::strin
         c.out = response(405, "Method Not Allowed", "text/plain", "\n", "Allow: GET, HEAD, PUT, DELETE\r\n");
         return;
     }
-    if (!authorize(c, method == "DELETE" ? std::string("application/json") : content_type, origin, host)) return;
+    if (!authorize_generator(c, method == "DELETE" ? std::string("application/json") : content_type, origin, host, auth)) return;
     std::error_code ec;
-    if (method == "DELETE") {
-        if (!opt_.clock_file.empty()) std::filesystem::remove(opt_.clock_file, ec);
-        clock.set_servers(opt_.clock_config_primary, opt_.clock_config_fallback);
-    } else {
-        std::string primary, fallback;
+    std::optional<std::string> primary, fallback, jam;
+    int jam_min = 0;
+    if (method != "DELETE") {
         try {
             const auto v = json::parse(body);
             if (!v.is_object()) throw std::invalid_argument("body must be an object");
-            primary = v.string("ntp_server").value_or("");
-            fallback = v.string("fallback_server").value_or("");
-            if (!valid_ntp_host(primary) || !valid_ntp_host(fallback))
+            for (const auto& [key, to] : {std::pair{"ntp_server", &primary}, std::pair{"fallback_server", &fallback},
+                                          std::pair{"timecode_jam_time", &jam}})
+                if (const auto* x = v.find(key)) {
+                    if (!x->is_string()) throw std::invalid_argument(std::string("\"") + key + "\" must be a string");
+                    *to = x->as_string();
+                }
+            if (!primary && !fallback && !jam) throw std::invalid_argument("nothing to change");
+            if (!valid_ntp_host(primary.value_or("")) || !valid_ntp_host(fallback.value_or("")))
                 throw std::invalid_argument("a server is a host name or address, optionally with :port");
+            if (jam) jam_min = timecode::parse_jam_time(*jam);
         } catch (const json::ParseError&) {
             c.out = json_response(400, "Bad Request", error_json("body is not JSON"));
             return;
@@ -1327,28 +1358,48 @@ void Server::handle_clock(Client& c, const std::string& method, const std::strin
             c.out = json_response(400, "Bad Request", error_json(e.what()));
             return;
         }
-        if (!opt_.clock_file.empty()) {
-            const std::filesystem::path p(opt_.clock_file), tmp = opt_.clock_file + ".tmp";
-            if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
-            bool ok = false;
-            {
-                std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-                if (f) {
-                    f << json::Object().add("ntp_server", primary).add("fallback_server", fallback).str() << '\n';
-                    ok = static_cast<bool>(f);
-                }
-            }
-            if (ok) {
-                std::filesystem::rename(tmp, p, ec);
-                ok = !ec;
-            }
-            if (!ok) {
-                std::filesystem::remove(tmp, ec);
-                c.out = json_response(500, "Internal Server Error", error_json("cannot write " + opt_.clock_file));
-                return;
+    }
+    if (!opt_.clock_file.empty()) {
+        const std::filesystem::path p(opt_.clock_file), tmp = opt_.clock_file + ".tmp";
+        json::Value was;
+        try {
+            if (std::filesystem::exists(p, ec)) was = json::parse_file(opt_.clock_file);
+        } catch (const std::exception&) { /* unreadable: replaced */ }
+        json::Object o;
+        const auto keep = [&](const char* key, const std::optional<std::string>& now, bool drop) {
+            if (const auto v = now ? now : drop ? std::nullopt : was.string(key)) o.add(key, *v);
+        };
+        keep("ntp_server", primary, method == "DELETE");
+        keep("fallback_server", fallback, method == "DELETE");
+        keep("timecode_jam_time", jam, false);
+        if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
+        bool ok = false;
+        {
+            std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+            if (f) {
+                f << o.str() << '\n';
+                ok = static_cast<bool>(f);
             }
         }
-        clock.set_servers(primary, fallback);
+        if (ok) {
+            std::filesystem::rename(tmp, p, ec);
+            ok = !ec;
+        }
+        if (!ok) {
+            std::filesystem::remove(tmp, ec);
+            c.out = json_response(500, "Internal Server Error", error_json("cannot write " + opt_.clock_file));
+            return;
+        }
+    }
+    if (method == "DELETE") {
+        clock.set_servers(opt_.clock_config_primary, opt_.clock_config_fallback);
+    } else if (primary || fallback) {
+        const auto st = clock.status();
+        clock.set_servers(primary.value_or(st.primary), fallback.value_or(st.fallback));
+    }
+    if (jam) {
+        timecode::set_process_jam(jam_min);
+        add_note("timecode jam sync time " + timecode::jam_time_text(jam_min) + " (" + c.peer + ")");
     }
     c.out = json_response(200, "OK", reply());
 }
@@ -1476,7 +1527,7 @@ void Server::handle_request(Client& c) {
         return;
     }
     if (path == "/api/clock") {
-        handle_clock(c, method, body, hv("content-type"), hv("origin"), hv("host"));
+        handle_clock(c, method, body, hv("content-type"), hv("origin"), hv("host"), hv("authorization"));
         if (method == "HEAD") {
             const auto b = c.out.find("\r\n\r\n");
             if (b != std::string::npos) c.out.resize(b + 4);

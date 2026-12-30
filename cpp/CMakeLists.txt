@@ -121,6 +121,7 @@ add_library(valid_gen
   src/gen/cli.cpp
   src/gen/loopback.cpp
   src/gen/qr_beacon.cpp
+  src/timecode.cpp
   src/gen/voice.cpp
   "${VALID_VOICE_ASSETS}"
 )
@@ -344,6 +345,11 @@ add_test(NAME blits_live COMMAND test_blits_live "${CMAKE_CURRENT_SOURCE_DIR}/..
 add_test(NAME generator_roundtrip COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/generator_roundtrip.sh"
   "$<TARGET_FILE:valid>" "${CMAKE_CURRENT_SOURCE_DIR}/.." "${CMAKE_CURRENT_BINARY_DIR}/gen_roundtrip")
 set_tests_properties(generator_roundtrip PROPERTIES SKIP_RETURN_CODE 77)
+
+add_executable(test_timecode tests/test_timecode.cpp)
+target_link_libraries(test_timecode PRIVATE valid_decklink)
+add_test(NAME timecode COMMAND test_timecode)
+set_tests_properties(timecode PROPERTIES RUN_SERIAL TRUE)   # as decklink_realtime below
 
 add_executable(test_decklink tests/test_decklink.cpp)
 target_link_libraries(test_decklink PRIVATE valid_core valid_decklink)

@@ -241,6 +241,8 @@ int main() {
     hooks.live_tones = [&](const idents::Tones& t) { std::lock_guard<std::mutex> lk(lmu); live_tones = t; };
     std::string live_circle = "blits";
     bool live_edges = true;
+    bool live_timecode = false;
+    hooks.live_timecode = [&](bool on) { std::lock_guard<std::mutex> lk(lmu); live_timecode = on; };
     hooks.live_picture = [&](const std::string& c, bool e) { std::lock_guard<std::mutex> lk(lmu); live_circle = c; live_edges = e; };
     hooks.live_name = "loopback input";
     hooks.layout = [](const idents::Text& tx, const std::string& font) {
@@ -333,6 +335,18 @@ int main() {
            "unknown circle mode -> 400");
     expect(code_of(request(port, "PUT", "/api/generator/picture", R"({"circle":"off"})", jh)) == 400,
            "missing edge_markers -> 400");
+    expect(code_of(request(port, "PUT", "/api/generator/timecode", R"({"on":true})", jh)) == 202, "PUT timecode -> 202");
+    expect(wait_for([&] {
+               std::lock_guard<std::mutex> lk(lmu);
+               return live_timecode;
+           }),
+           "timecode applied to the live generator");
+    expect(wait_for([&] {
+               const std::string st = body_of(request(port, "GET", "/api/generator"));
+               return st.find("\"timecode\":true") != std::string::npos && st.find("\"live_timecode\":true") != std::string::npos;
+           }),
+           "GET /api/generator reports the timecode");
+    expect(code_of(request(port, "PUT", "/api/generator/timecode", R"({"on":1})", jh)) == 400, "timecode that is no switch -> 400");
 
     r = request(port, "PUT", "/api/generator", R"({"lines":[{"text":"x","x":2,"y":0,"size":0.05,"color":"#FFFFFF"}]})", jh);
     expect(code_of(r) == 400 && body_of(r).find("line 1") != std::string::npos, "PUT invalid -> 400 naming the line");
