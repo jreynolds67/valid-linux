@@ -12,16 +12,17 @@ import sys
 
 SECONDS = {
     "rotation_gamma": 345, "live_robust_noisy_picture": 300, "generator_roundtrip": 230, "live_cuts": 220,
-    "coherence": 205, "decklink_stepped": 200, "interlaced": 175, "glass": 170, "rotation_large": 170,
+    "coherence": 205, "interlaced": 175, "glass": 170, "rotation_large": 170,
     "loopback": 165, "rotation_small": 165, "blits_live": 160, "live_early_left": 150, "live_dropouts_mute": 110,
     "live_robust_stream_stops": 95, "live_robust_dropout_recovery": 65, "live_robust_tone_switch": 60,
     "live_dropouts_black": 60, "background": 57, "live_dropouts_swap": 54, "live_dropouts_start": 50,
-    "format_change_two_inputs": 125, "format_change_service": 110, "format_change_card": 14,
+    "format_change_two_inputs": 125, "format_change_service": 110,
     "sim_output_readings": 25, "net_receiver_clean": 20, "net_receiver_service": 110, "sim_output_picture": 10, "sim_output_timing": 40, "sim_output_interlaced": 60, "reference_vectors": 38, "reference_analysis": 36, "live_replay": 33, "transport": 28, "qr_beacon": 27,
     "live_robust_lost_picture": 27, "live_stability": 26, "live_robust_voice_idents": 23, "live_dropouts_shift": 21,
     "live_robust_noisy_audio": 18, "live_robust_damaged_picture": 18, "live_robust_old_rows": 60, "live_robust_digits_in_picture": 25, "live_robust_closed_up_sound": 40, "live_robust_odd_channels": 18, "voice": 18, "blits": 14,
     # Alone on the machine (RUN_SERIAL), so they count twice.
-    "service": 350, "decklink_realtime": 170, "web": 28, "timed_send": 17, "timecode": 52, "source_switch": 160,
+    "service": 350, "web": 28, "timecode": 52, "source_switch": 160, "playout_realtime": 70,
+    "playout_readings": 50, "playout_pictures": 40,
     "net_service": 110, "net_service_output": 85,
 }
 OTHER = 5

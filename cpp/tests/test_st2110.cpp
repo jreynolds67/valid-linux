@@ -1,8 +1,5 @@
 // ST 2110 diagnostics line (build plan item 10): SDP parsing, the audio
-// flow layout, PTP state, the status JSON, and the mock card pretending to
-// be a DeckLink IP card.
-#include "valid/decklink/capture.hpp"
-#include "valid/decklink/mock.hpp"
+// flow layout, PTP state and the status JSON.
 #include "valid/json.hpp"
 #include "valid/st2110.hpp"
 
@@ -170,38 +167,6 @@ void test_summary() {
            "no-input JSON");
 }
 
-void test_mock() {
-    std::printf("mock card as an ST 2110 card\n");
-    decklink::MockOptions mo;
-    mo.realtime = true;
-    auto card = std::make_shared<decklink::MockCard>(mo);
-    expect(!card->ip_report().ip, "the mock is an SDI card by default");
-    card->set_ip(decklink::MockIp{});
-    std::atomic<bool> stop{false};
-    decklink::CaptureOptions co;
-    co.card = card;
-    co.audio_channels = 16;
-    co.stop = &stop;
-    decklink::DeckLinkSource src(co);
-    const auto r = src.ip_report();
-    expect(r && r->ip && r->ptp.locked && r->ptp.margin_ns && r->flows.size() == 3, "the capture source forwards the card's report");
-    if (r) {
-        const auto s = st2110::summarize(*r, 16);
-        std::printf("    text:   %s\n", s.text.c_str());
-        expect(s.audio.size() == 1 && s.audio_channels == 16 && st2110::compact_order(s.audio[0].info.groups) == "ST\xC3\x97" "8" &&
-                   s.video && s.video->width == 1920 && s.warnings.empty(),
-               "one 16-channel ST x8 flow, 1080 video, no warnings");
-    }
-    decklink::MockIp off;
-    off.ptp_locked = false;
-    off.channel_order = "SMPTE2110.(51,ST,ST,ST,ST,ST)";
-    card->set_ip(off);
-    const auto s2 = st2110::summarize(*src.ip_report(), 16);
-    expect(!s2.ptp.locked && !s2.ptp.margin_ns && has(s2.text, "PTP UNLOCKED") && has(s2.text, "(51,ST\xC3\x97" "5)"),
-           "unlocked PTP and a configured channel order");
-    stop = true;
-}
-
 }  // namespace
 
 void test_same_stream() {
@@ -222,7 +187,6 @@ int main() {
     test_channel_order();
     test_parse();
     test_summary();
-    test_mock();
     test_same_stream();
     std::printf(failures ? "%d FAILED\n" : "all passed\n", failures);
     return failures ? 1 : 0;

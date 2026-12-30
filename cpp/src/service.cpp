@@ -1,8 +1,6 @@
 #include "valid/service.hpp"
 #include "valid/idents.hpp"
 
-#include "valid/decklink/capture.hpp"
-#include "valid/decklink/mock.hpp"
 #include "valid/net/sim_output.hpp"
 #include "valid/net/sim_port.hpp"
 #include "valid/blits.hpp"
@@ -10,7 +8,6 @@
 #include "valid/glass.hpp"
 #include "valid/qrmon.hpp"
 #include "valid/meter.hpp"
-#include "valid/route_file.hpp"
 
 #include "valid/gen/loopback.hpp"
 
@@ -86,7 +83,7 @@ bool get_bool(const json::Value& v, std::string_view key, bool dflt, const std::
 }
 
 // Generator settings shared by input.type "generator" (the in-app loopback)
-// and "output" (DeckLink playout).
+// and "output".
 gen::GeneratorConfig parse_generator(const json::Value& in, const fs::path& base, const std::string& where) {
     gen::GeneratorConfig g;
     try {
@@ -216,7 +213,7 @@ Config load_config(const std::string& path) {
             // The in-app loopback: generator output straight into the reader.
             if (in_list.size() > 1)
                 throw std::runtime_error(path + ": the in-app loopback input works alone; for two inputs use \"output\" "
-                                         "with decklink inputs on device \"mock\"");
+                                         "of type \"st2110\" with inputs on device \"sim-output\"");
             x.generator = parse_generator(*in, base, path + ": " + where);
             x.realtime = get_bool(*in, "realtime", true, path);
             const double mf = in->number("max_frames").value_or(0.0);
@@ -235,67 +232,8 @@ Config load_config(const std::string& path) {
             const double mf = in->number("max_frames").value_or(0.0);
             if (!(mf >= 0 && mf == std::floor(mf))) throw std::runtime_error(path + ": " + where + ".max_frames must be a whole number >= 0");
             x.generator_max_frames = static_cast<long long>(mf);
-        } else if (x.type == "decklink") {
-            // Live capture (spec 5.2). "device": an index from `valid devices`,
-            // part of a device name, or "mock" (the software loopback card).
-            x.decklink_device = in->string("device").value_or("0");
-            x.decklink_mode = in->string("mode").value_or("1080p59.94");
-            x.decklink_channels = static_cast<int>(in->number("channels").value_or(16));
-            const bool mock = x.decklink_device == "mock";
-            try {
-                gen::find_offered_format(x.decklink_mode);   // the card's modes have the same names
-                decklink::find_mode(x.decklink_mode);
-            } catch (const std::exception& e) {
-                throw std::runtime_error(path + ": " + where + ".mode: " + e.what());
-            }
-            if (x.decklink_channels < 1 || x.decklink_channels > 64)
-                throw std::runtime_error(path + ": " + where + ".channels must be 1-64");
-            if (const auto v = in->number("mock_ptp_offset_us")) {
-                if (!mock) throw std::runtime_error(path + ": " + where + ".mock_ptp_offset_us is for device \"mock\" only");
-                if (!(std::fabs(*v) <= 1e6)) throw std::runtime_error(path + ": " + where + ".mock_ptp_offset_us must be within ±1 s");
-                x.mock_ptp_offset_us = *v;
-            }
-            const auto df = in->number("mock_delay_frames");
-            const auto da = in->number("mock_audio_delay_ms");
-            if ((df || da) && (!mock || i == 0))
-                throw std::runtime_error(path + ": " + where + ".mock_delay_frames and mock_audio_delay_ms are for a second "
-                                         "input on device \"mock\"");
-            if (df && !(*df >= 0 && *df <= 600 && *df == std::floor(*df)))
-                throw std::runtime_error(path + ": " + where + ".mock_delay_frames must be a whole number 0-600");
-            if (da && !(*da >= 0 && *da <= 1000))
-                throw std::runtime_error(path + ": " + where + ".mock_audio_delay_ms must be 0-1000");
-            x.mock_delay_frames = static_cast<int>(df.value_or(0));
-            x.mock_audio_delay_ms = da.value_or(0);
-            if (const auto* m = in->find("mock_st2110")) {
-                if (!mock) throw std::runtime_error(path + ": " + where + ".mock_st2110 needs device \"mock\"");
-                if (m->type() == json::Value::Type::Bool) {
-                    if (m->as_bool()) x.decklink_mock_ip = decklink::MockIp{};
-                } else if (m->is_object()) {
-                    decklink::MockIp ip;
-                    ip.ptp_locked = get_bool(*m, "ptp_locked", true, path);
-                    ip.margin_ns = static_cast<long long>(m->number("margin_ns").value_or(double(ip.margin_ns)));
-                    ip.grandmaster = m->string("grandmaster").value_or(ip.grandmaster);
-                    ip.channel_order = m->string("channel_order").value_or("");
-                    ip.ptime_ms = m->number("ptime_ms").value_or(ip.ptime_ms);
-                    if (const auto* files = m->find("audio_sdp_files")) {
-                        if (!files->is_array())
-                            throw std::runtime_error(path + ": " + where + ".mock_st2110.audio_sdp_files must be a list");
-                        for (const auto& f : files->as_array()) {
-                            if (!f.is_string())
-                                throw std::runtime_error(path + ": " + where + ".mock_st2110.audio_sdp_files must be file names");
-                            const auto file = resolve(base, f.as_string());
-                            std::ifstream is(file, std::ios::binary);
-                            if (!is) throw std::runtime_error(path + ": cannot read SDP file " + file);
-                            ip.audio_sdps.emplace_back(std::istreambuf_iterator<char>(is), std::istreambuf_iterator<char>());
-                        }
-                    }
-                    x.decklink_mock_ip = std::move(ip);
-                } else {
-                    throw std::runtime_error(path + ": " + where + ".mock_st2110 must be true/false or an object");
-                }
-            }
         } else {
-            throw std::runtime_error(path + ": " + where + ".type must be \"file\", \"generator\", \"st2110\" or \"decklink\"");
+            throw std::runtime_error(path + ": " + where + ".type must be \"file\", \"generator\" or \"st2110\"");
         }
         c.inputs.push_back(std::move(x));
     }
@@ -304,20 +242,12 @@ Config load_config(const std::string& path) {
     if (const auto* o = doc.find("output")) {
         if (!o->is_object()) throw std::runtime_error(path + ": \"output\" must be an object");
         c.output_enabled = get_bool(*o, "enabled", true, path);
-        const std::string type = o->string("type").value_or("decklink");
-        if (type != "decklink" && type != "st2110") throw std::runtime_error(path + ": output.type must be \"decklink\" or \"st2110\"");
-        c.output_type = type;
-        c.output_device = o->string("device").value_or(type == "decklink" ? "0" : "");
-        if (type == "st2110" && c.output_device != "sim")
+        if (o->string("type").value_or("st2110") != "st2110") throw std::runtime_error(path + ": output.type must be \"st2110\"");
+        if (o->string("device").value_or("") != "sim")
             throw std::runtime_error(path + ": output.device must be \"sim\": a real network card is not supported yet");
         c.output_preroll_frames = static_cast<int>(o->number("preroll_frames").value_or(60));
         if (c.output_preroll_frames < 2 || c.output_preroll_frames > 600)
             throw std::runtime_error(path + ": output.preroll_frames must be 2-600");
-        const std::string send = o->string("send").value_or("auto");
-        if (send == "auto") c.output_send = decklink::SendMode::Auto;
-        else if (send == "scheduled") c.output_send = decklink::SendMode::Scheduled;
-        else if (send == "timed") c.output_send = decklink::SendMode::Timed;
-        else throw std::runtime_error(path + ": output.send must be \"auto\", \"scheduled\" or \"timed\"");
         c.output_generator = parse_generator(*o, base, path + ": output");
         if (c.output_enabled && c.inputs.front().type == "generator")
             throw std::runtime_error(path + ": \"output\" and the in-app loopback input are exclusive "
@@ -326,20 +256,9 @@ Config load_config(const std::string& path) {
 
     for (auto& in : c.inputs) {
         if (in.type != "st2110" || in.net_device != "sim-output") continue;
-        if (!c.output_enabled || c.output_type != "st2110")
+        if (!c.output_enabled)
             throw std::runtime_error(path + ": an input on device \"sim-output\" needs an \"output\" of type \"st2110\"");
         in.generator = c.output_generator;   // its format
-    }
-
-    {
-        std::string routes_file = "input_routes.json";
-        if (const auto* s = doc.find("startup")) {
-            if (!s->is_object()) throw std::runtime_error(path + ": \"startup\" must be an object");
-            routes_file = s->string("routes_file").value_or(routes_file);
-        }
-        for (auto& in : c.inputs)
-            if (in.type == "decklink" && in.decklink_device != "mock" && !routes_file.empty())
-                in.decklink_routes_file = resolve(base, routes_file);
     }
 
     // NTP: time.nist.gov, falling back to time.google.com, unless the
@@ -503,8 +422,6 @@ Config load_config(const std::string& path) {
     }
     // An old config's "display" (offset colour limits) is ignored: the page
     // colours offsets by the AV timing bar's own limits.
-    if (c.output_enabled && c.inputs.size() > 1)
-        for (auto& in : c.inputs) in.decklink_grouped = true;
     return c;
 }
 
@@ -547,41 +464,6 @@ std::unique_ptr<source::Source> open_source(const InputConfig& in, const std::at
             throw source::SourceError(std::string("generator: ") + e.what());
         }
     }
-    if (in.type == "decklink") {
-        decklink::CaptureOptions o;
-        o.device = in.decklink_device;
-        o.mode = in.decklink_mode;
-        o.audio_channels = in.decklink_channels;
-        o.stop = stop;
-        if (in.decklink_device != "mock") {
-            o.reopen_after_start_frames = 120;  // about 2 s of signal
-            o.queue_frames = 48;                // 0.8 s: the first tone estimates of two inputs keep the PC busy
-            static const auto group = std::make_shared<decklink::InputGroup>();
-            if (in.decklink_grouped) o.group = group;
-        }
-        if (!in.decklink_routes_file.empty()) {
-            // One for all inputs that keep theirs in the same file.
-            static std::mutex m;
-            static std::map<std::string, std::shared_ptr<RouteFile>> files;
-            std::lock_guard<std::mutex> lk(m);
-            auto& file = files[in.decklink_routes_file];
-            if (!file) file = std::make_shared<RouteFile>(in.decklink_routes_file);
-            o.last_routes = [f = file](const std::string& input) { return f->last(input); };
-            o.note_routes = [f = file](const std::string& input, const decklink::Routes& now) { f->note(input, now); };
-        }
-        if (in.decklink_device == "mock") {
-            auto mock = decklink::shared_mock();
-            if (in.index == 0) {
-                // The card's own settings come from input 1.
-                mock->set_ip(in.decklink_mock_ip);
-                mock->set_ptp(in.mock_ptp_offset_us.has_value(), std::llround(in.mock_ptp_offset_us.value_or(0) * 1000));
-                o.card = mock;
-            } else {
-                o.card = decklink::mock_tap(mock, in.mock_delay_frames, in.mock_audio_delay_ms);
-            }
-        }
-        return std::make_unique<decklink::DeckLinkSource>(std::move(o));
-    }
     throw source::SourceError("input type \"" + in.type + "\" is not implemented yet");
 }
 
@@ -593,20 +475,15 @@ std::unique_ptr<source::Source> open_source(const Config& cfg, const std::atomic
 std::unique_ptr<playout::GeneratorOutput> open_output(const Config& cfg) {
     timecode::set_process_jam(cfg.timecode_jam_min);
     if (!cfg.output_enabled) return nullptr;
-    decklink::PlayoutOptions o;
-    o.device = cfg.output_device;
+    playout::PlayoutOptions o;
     o.preroll_frames = cfg.output_preroll_frames;
-    o.send = cfg.output_send;
     o.utc_now = [] { return utc::process_clock().now_ns(); };
     o.utc_quality = [] { return utc::quality(utc::process_clock().status()); };
     try {
-        if (cfg.output_type == "st2110") {
-            o.name = "simulated ST 2110 output";
-            o.live_name = "network output";
-            o.open = [] { return std::make_unique<net::SimOutput>(net::shared_wire()); };
-            return std::make_unique<playout::GeneratorOutput>(cfg.output_generator, o);
-        }
-        return std::make_unique<decklink::GeneratorOutput>(cfg.output_generator, o);
+        o.name = "simulated ST 2110 output";
+        o.live_name = "network output";
+        o.open = [] { return std::make_unique<net::SimOutput>(net::shared_wire()); };
+        return std::make_unique<playout::GeneratorOutput>(cfg.output_generator, o);
     } catch (const std::exception& e) {
         throw std::runtime_error(std::string("output: ") + e.what());
     }
@@ -614,12 +491,9 @@ std::unique_ptr<playout::GeneratorOutput> open_output(const Config& cfg) {
 
 namespace {
 
-// A live input that cannot wait for the analysis (the mock card behaves so).
-bool is_card(const std::string& source_class) { return source_class == "decklink" || source_class == "mock"; }
-
-// Any input that cannot wait: its queue is long, tone estimates and the QR
-// search run beside the reading. Says nothing about a card's faults.
-bool is_live(const std::string& source_class) { return is_card(source_class) || source_class == "st2110"; }
+// An input that cannot wait: its queue is long, tone estimates and the QR
+// search run beside the reading.
+bool is_live(const std::string& source_class) { return source_class == "st2110"; }
 
 // One unit after the reader has seen it, with what the reader had to say, or
 // only the latter (after a command). Made by the thread that measures the
@@ -1301,17 +1175,11 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         if (!output) return "null";
         const auto st = output->stats();
         json::Object o;
-        o.add("send", st.send.timed ? "timed" : "scheduled").add("late", st.late).add("dropped", st.dropped)
+        o.add("late", st.late).add("dropped", st.dropped)
             .add("refused", st.refused).add("reopens", st.reopens);
         if (st.error.empty()) o.add_null("error");
         else o.add("error", st.error);
-        o.add("stream_off", st.stream_off).add("timecode", output->settings().timecode).add("timecode_refused", st.timecode_refused);
-        if (st.send.timed)
-            o.add("send_at_ms", st.send.at_ms, 2).add("sent", st.send.sent).add("missed_slots", st.send.missed_slots)
-                .add("starved", st.send.starved).add("restarts", st.send.restarts)
-                .add("slow_copies", st.send.slow_copies).add("worst_copy_ms", st.send.worst_copy_ms, 2)
-                .add("worst_late_ms", st.send.worst_late_ms, 2).add("start_us", st.send.start_us, 0)
-                .add("first_copy_ms", st.send.first_copy_ms, 2).add("early_start", st.send.early_start);
+        o.add("timecode", output->settings().timecode).add("timecode_refused", st.timecode_refused);
         return o.str();
     };
     // Transport timing against the PTP frame grid (valid/transport.hpp).
@@ -1351,18 +1219,15 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
             const auto now_utc = utc_of(l, t);
             json::Object in;
             const bool is_ref = &l == &rl;
-            const auto* card = dynamic_cast<const decklink::DeckLinkSource*>(l.src);
             // A QR code can be read in a picture that lies in the wrong frame,
             // but nothing is known of when that picture came in.
             const bool fits = l.other_raster.empty();
             // Its signal is gone: the last code read says nothing about now.
             // (A recording that ended keeps its last readings, as the table does.)
-            const auto closed_s = card ? card->closed_for_s() : std::nullopt;
-            const bool gone = l.stalled || closed_s, ref_gone = rl.stalled;
+            const bool gone = l.stalled, ref_gone = rl.stalled;
             in.add("input", l.index + 1).add("ref", is_ref).add("format", l.format_short)
                 .add("state", multi && l.ended ? "ENDED" : l.stalled ? "NO_INPUT" : !l.other_raster.empty() ? "FORMAT_MISMATCH" : live::state_name(l.snapshot()->state))
                 .add("picture_format", l.other_raster)
-                .add("closed_s", closed_s, 0)
                 .add("content_ms", fits && rl.other_raster.empty() && !gone && !ref_gone ? qrmon::content_ms(*l.qr, *rl.qr) : std::nullopt, 1);
             const auto* p = l.qr->primary();
             const bool reading = p && !l.ended && !gone && t - p->last_seen_s <= qrmon::kReadS;
@@ -1432,7 +1297,7 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         Lane& l = *lp;
         l.ip_why = l.src_class == "generator" ? "loopback" : l.src_class == "file" ? "file input" : l.src_class;
         const auto ci = static_cast<std::size_t>(l.index);
-        l.ip_channels = ci < cfg.inputs.size() && cfg.inputs[ci].type == "decklink" ? cfg.inputs[ci].decklink_channels : 0;
+        l.ip_channels = ci < cfg.inputs.size() && cfg.inputs[ci].type == "st2110" ? cfg.inputs[ci].net_channels : 0;
         l.ip_now = read_ip(l);
         if (l.ip_now.input == st2110::InputKind::Ip) lane_event(l, 0.0, "2110 input: " + l.ip_now.text);
     }
@@ -1447,9 +1312,6 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         l.ip_now = st2110::summarize(*r, l.ip_channels);
         if (l.ip_now.input != st2110::InputKind::Ip) return;
         const auto& p = l.ip_now.ptp;
-        // Transport timing holds its reading while the card's PTP is unlocked.
-        if (auto* dl = dynamic_cast<decklink::DeckLinkSource*>(l.src); dl && p.available)
-            dl->set_ptp_status(p.locked, p.margin_ns);
         if (was.input == st2110::InputKind::Ip && was.ptp.locked != p.locked)
             lane_event(l, t, p.locked ? "PTP locked to grandmaster " + p.grandmaster : std::string("PTP lock LOST"));
         else if (was.ptp.locked && p.locked && was.ptp.grandmaster != p.grandmaster)
@@ -1673,8 +1535,7 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
     // Generator out health (spec 15.3: an underrun is a fault), polled on
     // the wall clock.
     playout::GeneratorOutput::Stats out_seen;
-    auto next_out_check = std::chrono::steady_clock::now(), next_slow_log = next_out_check;
-    long long slow_logged = 0;
+    auto next_out_check = std::chrono::steady_clock::now();
     auto check_output = [&] {
         if (!output) return;
         const auto now = std::chrono::steady_clock::now();
@@ -1688,9 +1549,6 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
                                 " dropped frame(s) (" + std::to_string(st.late) + " / " + std::to_string(st.dropped) +
                                 " in total)");
         if (!st.error.empty() && out_seen.error.empty()) event(stream_t, "generator out stopped: " + st.error + "; trying to start it again");
-        if (st.stream_off != out_seen.stream_off)
-            event(stream_t, st.stream_off ? "generator out: the card refused to switch its stream on, so nothing leaves it; it is tried again every few seconds"
-                                          : "generator out: the card switched its stream on");
         if (st.timecode_refused != out_seen.timecode_refused && st.timecode_refused)
             event(stream_t, "generator out: the card does not send the timecode; it is tried again every few seconds");
         if (st.refused > out_seen.refused)
@@ -1698,26 +1556,6 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
                                 std::to_string(st.refused) + " in total)");
         if (st.reopens > out_seen.reopens) {
             event(stream_t, "generator out started again, it had stopped: " + st.reopen_reason);
-            for (auto& l : lanes)
-                if (auto* card = dynamic_cast<decklink::DeckLinkSource*>(l->src))
-                    card->distrust("the card's output was started again, which can put received sound out of place");
-        }
-        if (st.send.early_start && !out_seen.send.early_start) {
-            char b[200];
-            std::snprintf(b, sizeof b, "generator out: the first picture reached the card too fast (%.1f ms), the pictures may leave a frame before "
-                                       "their sound; restart VALID", st.send.first_copy_ms);
-            event(stream_t, b);
-        }
-        if (st.send.restarts > out_seen.send.restarts)
-            event(stream_t, "generator out: picture and sound started again together, " + st.send.restart_reason + " (" +
-                                std::to_string(st.send.restarts) + " in total)");
-        if (st.send.slow_copies > slow_logged && now >= next_slow_log) {
-            char b[160];
-            std::snprintf(b, sizeof b, "generator out: %lld slow picture copies to the card, over %.1f ms (slowest %.1f ms)",
-                          st.send.slow_copies - slow_logged, decklink::TimedSender::kSlowCopyMs, st.send.worst_copy_ms);
-            event(stream_t, b);
-            slow_logged = st.send.slow_copies;
-            next_slow_log = now + std::chrono::minutes(1);
         }
         out_seen = st;
     };
@@ -1797,8 +1635,8 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
             l.other_raster = done.other_raster;
             lane_event(l, u.t_s, l.other_raster.empty()
                                      ? "the picture fits the input's format, " + l.format_short
-                                     : "the picture is " + l.other_raster + ", but the card takes it for " + l.format_short +
-                                           ": the source changed its format and the card was not sent the new stream description. Route the source to this input again");
+                                     : "the picture is " + l.other_raster + ", but the input takes it for " + l.format_short +
+                                           ": the source changed its format. Route it to this input again");
         }
         if (u.t_s < l.stream_t - 1.0) {
             // Stream time restarted lower (a card's streams restarted):

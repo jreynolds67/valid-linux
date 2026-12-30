@@ -3,7 +3,7 @@
 // A Source delivers a stream of units, each stamped with a time in seconds
 // on one clock (spec 5.4): luma frames, interleaved audio blocks, and
 // discontinuities the source itself knows about (signal lost, file looped).
-// The DeckLink binding implements this interface with hardware timestamps;
+// The network receiver implements this interface with RTP timestamps;
 // FileSource implements it for recordings, with timestamps derived from
 // frame and sample counts.
 //
@@ -65,7 +65,7 @@ public:
     virtual ~Source() = default;
     virtual profile::InputFormat format() const = 0;
     virtual std::string describe() const = 0;
-    virtual const char* source_class() const = 0;  // "file" | "decklink"
+    virtual const char* source_class() const = 0;  // "file" | "generator" | "st2110"
     // Blocks until the next unit. Returns End when the input is exhausted
     // or the stop flag given at construction is set.
     virtual Unit next() = 0;

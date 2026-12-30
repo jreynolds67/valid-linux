@@ -1,6 +1,7 @@
 # VALID / Matchbox Glass Lip-Sync Analyzer — Signal Specification & Application Design
 
 **Status:** In implementation. Amended 2026-07-19 — see §3.3 (gate shape, corrected after measurement) and §1.1 (format tolerance). Measured corroboration and disputes are tracked in `FINDINGS.md`; where that document and this one disagree, `FINDINGS.md` carries the evidence.
+**Linux version (Dec 30, 2026):** this repository has no DeckLink code any more. Input and output are SMPTE ST 2110 on a plain network card, so far simulated (§5.2, `cpp/src/net`, `cpp/src/playout`). Where this document names the DeckLink, its SDK, Windows or SDI, it describes the version in the validanalyzer repository, kept here for its reasons; what that card did is in `DECKLINK_FINDINGS.md`. The signal, the reader and the timing rules hold as they are: times come from RTP timestamps in place of the card's clock.
 **Audience:** This document is written to be consumed by a developer or coding agent building the analyzer. It contains (1) reverse-engineered signal specifications derived from empirical analysis of known-good reference recordings, (2) the complete application architecture, and (3) calibration and validation procedures. Accuracy of the A/V measurement is the top priority of the entire project — when in doubt, prefer the design choice that protects measurement accuracy over convenience.
 
 ---

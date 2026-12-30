@@ -8,20 +8,15 @@
 // Configuration (JSON; relative paths are relative to the config file):
 //
 //   {
-//     // "inputs": [ {...}, {...} ] instead analyses two inputs at once; a second
-//     // mock DeckLink input may add "mock_delay_frames": 1, "mock_audio_delay_ms": 0
+//     // "inputs": [ {...}, {...} ] instead analyses two inputs at once
 //     "input": { "type": "file", "path": "media/x.mov",
 //                "audio_path": "...", "realtime": true, "loop": false },
-//     // or { "type": "decklink", "device": "0", "mode": "1080p59.94", "channels": 16 }
-//     //    device "mock" may add "mock_st2110": true or { "ptp_locked": true,
-//     //    "margin_ns": 25, "grandmaster": "...", "channel_order": "SMPTE2110.(51,ST,...)",
-//     //    "ptime_ms": 1, "audio_sdp_files": ["a.sdp"] } to pretend to be a 2110 card
 //     // or { "type": "st2110", "device": "sim", "channels": 16, ...generator settings... }
-//     //    (a simulated ST 2110 network input; no real network card yet)
+//     //    (a simulated ST 2110 network input; no real network card yet), or
+//     //    "device": "sim-output": what "output" below sends
 //     // or { "type": "generator", ...generator settings...,  (in-app loopback;
 //     //        "max_frames": 0 }  > 0 ends the run after that many frames)
-//     "output": { "type": "decklink", "device": "0", "preroll_frames": 60,
-//                 "send": "auto",   // or "scheduled" / "timed" (decklink/card.hpp SendMode)
+//     "output": { "type": "st2110", "device": "sim", "preroll_frames": 60,
 //                 "format": "1080p59.94", "level_dbfs": -20, "offset_ms": 0, ... },
 //     "mode": "AUTO",                                 // or "VALID" / "GLASS" (spec 4, 6.7-6.8)
 //     "glass": { "distance_m": 0, "shutter_fraction": 0.5,
@@ -83,8 +78,7 @@
 #pragma once
 
 #include "valid/calibration.hpp"
-#include "valid/decklink/mock.hpp"
-#include "valid/decklink/playout.hpp"
+#include "valid/playout/generator_output.hpp"
 #include "valid/genpanel.hpp"
 #include "valid/live.hpp"
 #include "valid/gen/generator.hpp"
@@ -103,10 +97,10 @@
 
 namespace valid::service {
 
-// One input (spec 5.2): a file, the in-app loopback, or a DeckLink.
+// One input (spec 5.2): a file, the in-app loopback, or the network.
 struct InputConfig {
     int index = 0;                    // 0-based position in "inputs" (input 1 is 0)
-    std::string type = "file";        // "file" | "generator" | "decklink" | "st2110"
+    std::string type = "file";        // "file" | "generator" | "st2110"
     std::string path, audio_path;
     bool realtime = true, loop = false;
     // type "generator": the in-app loopback (spec 15). Its settings
@@ -115,33 +109,13 @@ struct InputConfig {
     long long generator_max_frames = 0;  // 0: until stopped
     // type "st2110": a plain network card (valid/net). So far simulated only.
     // Device "sim": sent by a generator of its own, with the settings above;
-    // "sim-output": what the simulated output sends (output_type "st2110").
+    // "sim-output": what the simulated output sends.
     std::string net_device = "sim";
     int net_channels = 16;
-    // type "decklink": live capture (spec 5.2).
-    std::string decklink_device = "0", decklink_mode = "1080p59.94";
-    int decklink_channels = 16;
-    // Device "mock" only: model an ST 2110 card whose PTP-locked RTP stamps
-    // put the source this far from the PTP frame grid (transport timing
-    // demo and tests). Unset: the mock gives no stamps, as an SDI card.
-    std::optional<double> mock_ptp_offset_us;
-    // mock_st2110 (device "mock" only): the mock card pretends to be
-    // an ST 2110 card for the diagnostics line.
-    std::optional<decklink::MockIp> decklink_mock_ip;
-    // Device "mock", second and later inputs: the same mock card's wire
-    // seen this many frames late, its sound by that plus mock_audio_delay_ms
-    // (decklink::mock_tap): two paths from one generator.
-    int mock_delay_frames = 0;
-    double mock_audio_delay_ms = 0;
-    // Set by load_config(): the card also sends and has several inputs, which
-    // are then reopened together (decklink::InputGroup).
-    bool decklink_grouped = false;
-    // "startup": {"routes_file"}, see Config; empty: none is kept.
-    std::string decklink_routes_file;
 };
 
 // Inputs analysed at once (MatchBox manual 8.3.8: Video Timing between
-// inputs). The DeckLink IP card has two capture channels.
+// inputs). 
 inline constexpr int kMaxInputs = 2;
 
 struct Config {
@@ -153,19 +127,10 @@ struct Config {
     // picture timing against it.
     std::vector<InputConfig> inputs;
 
-    // Top-level "output": the generator played out of a DeckLink (15.3), or
-    // sent on a simulated network (type "st2110", device "sim").
+    // Top-level "output": the generator sent on the network, so far simulated.
     bool output_enabled = false;
-    std::string output_type = "decklink";
-    std::string output_device = "0";
     int output_preroll_frames = 60;
-    decklink::SendMode output_send = decklink::SendMode::Auto;
     gen::GeneratorConfig output_generator;
-
-    // "startup": what each input was last connected to is kept in routes_file (default
-    // input_routes.json next to the config; "" turns it off), and connected
-    // again if the card has nothing connected when it is opened: a DeckLink IP
-    // forgets it when Windows restarts (docs/FINDINGS.md 6.23).
 
     std::string mode = "AUTO";  // "AUTO" | "VALID" | "GLASS"
     double glass_distance_m = 0, glass_shutter_fraction = 0.5;

@@ -1,5 +1,5 @@
 // The generator as a whole: one looped A/V sequence on one clock
-// (spec 15.1-15.3). Output engines -- files now, DeckLink scheduled
+// (spec 15.1-15.3). Output engines -- files now, live
 // playback later -- pull frames and audio from here by stream index, so
 // video and audio advance in exact integer lockstep and cannot drift.
 #pragma once

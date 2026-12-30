@@ -1,15 +1,13 @@
 // A source that changes its format while VALID runs.
 //
-//   test_format_change <docs/profiles dir> card
-//     The card reports the new format: the input is opened in it, then all
-//     inputs once together; one the card refuses or does not know is left
-//     alone. The card is a script here.
+//   test_format_change <docs/profiles dir> picture
+//     Whether a picture is of the format it arrives in, by its flash alone.
+//     (An input that follows its source: test_net_receiver, formats.)
 //   test_format_change <docs/profiles dir> service [two]
 //     The whole service on one input (or beside a second one): 1080p59.94,
-//     then 720p59.94 with the card's word for it, each read with its own
+//     then 720p59.94 said by the input, each read with its own
 //     profile; then 1080p59.94 without it, which arrives cropped: the page is
 //     told, nothing is timed, and it ends when the picture fits again.
-#include "valid/decklink/capture.hpp"
 #include "valid/playout/v210.hpp"
 #include "valid/gen/loopback.hpp"
 #include "valid/json.hpp"
@@ -32,7 +30,6 @@
 #include <vector>
 
 using namespace valid;
-using namespace valid::decklink;
 
 static int failures = 0;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++failures; } } while (0)
@@ -71,250 +68,23 @@ void picture_check() {
     CHECK(judge(1280, 720, 270, 1280) == "1080i");
 }
 
-// ---- the card's inputs ----
-
-struct Script {
-    struct Wire {
-        std::mutex m;
-        CaptureHandler* handler = nullptr;
-        Mode open, source;               // what the input is opened as; what is sent
-        bool told = false;
-        std::int64_t k = 0;
-    } wire[2];
-    std::string refuses;                 // a mode the card will not open
-    std::mutex log_m;
-    std::string log;                     // "a": input 1 stops, "A": it starts; "b", "B"
-    std::atomic<bool> quit{false};
-    void note(char c) { std::lock_guard lk(log_m); log += c; }
-    std::string take() { std::lock_guard lk(log_m); return std::exchange(log, {}); }
-    void send(int i, const Mode& m) {
-        std::lock_guard lk(wire[i].m);
-        wire[i].source = m;
-        wire[i].told = false;
-    }
-    void feed() {
-        std::vector<std::uint8_t> pic(std::size_t(v210_row_bytes(1920)) * 1080, 0);
-        std::vector<std::int32_t> sound(2002 * 16, 1 << 20);
-        while (!quit) {
-            for (auto& w : wire) {
-                std::lock_guard lk(w.m);
-                if (!w.handler) continue;
-                const bool fits = w.open.name == w.source.name;
-                if (!fits && !w.told) {
-                    w.told = true;
-                    w.handler->on_format_change(match_mode(w.source.width, w.source.height, w.source.fps_num, w.source.fps_den, w.source.progressive),
-                                                w.source.name);
-                }
-                const auto sample = [&](std::int64_t k) { return k * 48000 * w.open.fps_den / w.open.fps_num; };
-                CapturedFrame f;
-                f.v210 = pic.data();
-                f.row_bytes = v210_row_bytes(w.open.width);
-                f.width = w.open.width;
-                f.height = w.open.height;
-                f.time = w.k * w.open.fps_den;
-                f.duration = w.open.fps_den;
-                f.timescale = w.open.fps_num;
-                f.no_signal = !fits;
-                f.audio = sound.data();
-                f.audio_channels = 16;
-                f.audio_time = sample(w.k);
-                f.audio_frames = long(sample(w.k + 1) - sample(w.k));
-                ++w.k;
-                w.handler->on_frame(f);
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        }
-    }
-};
-
-class ScriptInput final : public Input {
-public:
-    ScriptInput(Script& s, int i) : s_(s), i_(i) {}
-    void start(const Mode& m, int, CaptureHandler& h) override {
-        s_.note(char('A' + i_));
-        if (m.name == s_.refuses) throw CardError("refused");
-        std::lock_guard lk(s_.wire[i_].m);
-        auto& w = s_.wire[i_];
-        w.handler = &h;
-        w.open = m;
-        w.told = false;
-        w.k = 0;
-    }
-    void stop() override {
-        std::lock_guard lk(s_.wire[i_].m);
-        if (s_.wire[i_].handler) s_.note(char('a' + i_));
-        s_.wire[i_].handler = nullptr;
-    }
-
-private:
-    Script& s_;
-    int i_;
-};
-
-class ScriptCard final : public Card {
-public:
-    ScriptCard(Script& s, int i) : s_(s), i_(i) {}
-    DeviceInfo info() const override {
-        DeviceInfo d;
-        d.id = std::to_string(i_);
-        d.model = d.name = "script";
-        d.can_capture = true;
-        d.max_audio_channels = 16;
-        return d;
-    }
-    std::unique_ptr<Input> open_input() override { return std::make_unique<ScriptInput>(s_, i_); }
-    std::unique_ptr<Output> open_output() override { throw CardError("no output"); }
-
-private:
-    Script& s_;
-    int i_;
-};
-
-struct Reader {
-    std::atomic<bool> stop{false};
-    DeckLinkSource src;
-    std::mutex m;
-    std::vector<std::string> notes;
-    std::string format, wrong;    // the last one announced; a picture that is not in it
-    std::atomic<long long> frames{0};
-    std::atomic<bool> forward{true};
-    std::thread t;
-    static CaptureOptions options(Script& s, int i, std::shared_ptr<InputGroup> g, const std::atomic<bool>* stop) {
-        CaptureOptions o;
-        o.card = std::make_shared<ScriptCard>(s, i);
-        o.mode = "1080p59.94";
-        o.group = std::move(g);
-        o.stop = stop;
-        return o;
-    }
-    Reader(Script& s, int i, std::shared_ptr<InputGroup> g) : src(options(s, i, std::move(g), &stop)) {
-        format = src.format().describe();
-        t = std::thread([this] {
-            double last = -1;
-            int height = 1080;
-            for (;;) {
-                const auto u = src.next();
-                if (u.kind == source::Unit::Kind::End) return;
-                std::lock_guard lk(m);
-                if (u.kind == source::Unit::Kind::Discontinuity) {
-                    notes.push_back(u.text);
-                    if (u.format) {
-                        format = u.format->describe();
-                        height = u.format->height;
-                        if (src.format().describe() != format) wrong = "format() is not the unit's";
-                    }
-                }
-                if (u.kind != source::Unit::Kind::Frame) continue;
-                if (u.frame.height != height) wrong = "a picture of " + std::to_string(u.frame.height) + " lines";
-                if (u.t_s <= last) forward = false;
-                last = u.t_s;
-                ++frames;
-            }
-        });
-    }
-    ~Reader() {
-        stop = true;
-        t.join();
-    }
-    std::string now() { std::lock_guard lk(m); return format; }
-    std::vector<std::string> take() { std::lock_guard lk(m); return std::exchange(notes, {}); }
-};
-
-bool wait(const std::function<bool()>& f, double s = 20) {
-    const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(s);
-    while (!f()) {
-        if (std::chrono::steady_clock::now() > end) return false;
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
-    return true;
-}
-bool more(Reader& r, int n = 60) {
-    const long long from = r.frames;
-    return wait([&] { return r.frames >= from + n; });
-}
-bool has(const std::vector<std::string>& v, const std::string& part) {
-    return std::any_of(v.begin(), v.end(), [&](const auto& x) { return x.find(part) != std::string::npos; });
-}
-
-void card_inputs() {
-    Script s;
-    const Mode p1080 = find_mode("1080p59.94"), p720 = find_mode("720p59.94"), i1080 = find_mode("1080i59.94");
-    s.send(0, p1080);
-    s.send(1, p1080);
-    std::thread feeder([&] { s.feed(); });
-    {
-        auto group = std::make_shared<InputGroup>();
-        Reader a(s, 0, group), b(s, 1, group);
-        CHECK(more(a) && more(b));
-        s.take();
-        a.take();
-        b.take();
-
-        // Input 2's source changes: it follows, and both are reopened once.
-        for (const Mode* to : {&p720, &i1080, &p1080}) {
-            s.send(1, *to);
-            CHECK(wait([&] { return b.src.format().height == to->height && b.src.format().progressive == to->progressive; }));
-            CHECK(more(b) && more(a));
-            const std::string log = s.take();
-            std::printf("  input 2 to %s: %s, %s\n", to->name.c_str(), log.c_str(), b.now().c_str());
-            CHECK(log == "bBabAB");
-            CHECK(b.now() == b.src.format().describe());
-            CHECK(has(b.take(), "input format is now " + to->name));
-            CHECK(a.src.format().height == 1080 && a.src.format().progressive);
-            a.take();
-        }
-
-        // A format the card table has not: said, and nothing is touched.
-        Mode uhd = p1080;
-        uhd.name = "2160p59.94";
-        uhd.width = 3840;
-        uhd.height = 2160;
-        s.send(1, uhd);
-        CHECK(wait([&] { return has(b.take(), "which this input cannot take"); }));
-        CHECK(more(a, 200));
-        CHECK(s.take().empty());
-        s.send(1, p1080);
-        CHECK(more(b));
-        CHECK(more(a));
-        s.take();
-    }
-    {
-        // One the card refuses: back to the old format, tried once.
-        auto group = std::make_shared<InputGroup>();
-        s.send(0, p1080);
-        s.refuses = "720p59.94";
-        Reader a(s, 0, group);
-        CHECK(more(a));
-        s.take();
-        s.send(0, p720);
-        std::vector<std::string> notes;
-        CHECK(wait([&] { for (auto& n : a.take()) notes.push_back(n); return has(notes, "the card refused 720p59.94") && has(notes, "it stays at 1080p59.94"); }));
-        std::this_thread::sleep_for(std::chrono::seconds(1));
-        CHECK(s.take() == "aAA");
-        s.send(0, p1080);
-        CHECK(more(a));
-        CHECK(a.src.format().height == 1080 && a.wrong.empty() && a.forward);
-    }
-    s.quit = true;
-    feeder.join();
-}
 
 // ---- the service ----
 
-// A card's input on one generator after another, as an ST 2110 card gives it.
+// An input on one generator after another, as a network card could give it.
 class Changing final : public source::Source {
 public:
     struct Part {
         const char* sent;
-        bool told;          // the card was told: the input follows
+        bool told;          // the input knows, and follows
         int cycles;         // at least
         std::function<bool()> done = {};   // goes on by whole cycles until then, to kMaxCycles
     };
     static constexpr int kMaxCycles = 60;
     explicit Changing(std::vector<Part> parts) : parts_(std::move(parts)) { fmt_ = open(parts_.front()); }
     profile::InputFormat format() const override { return fmt_; }
-    std::string describe() const override { return "changing card"; }
-    const char* source_class() const override { return "mock"; }
+    std::string describe() const override { return "changing input"; }
+    const char* source_class() const override { return "st2110"; }
     source::Unit next() override {
         for (;;) {
             source::Unit u = interrupted() || over() ? source::Unit{} : gen_->next();
@@ -426,7 +196,7 @@ void whole_service(const std::string& profiles, bool two) {
         const auto type = l.string("type").value_or(""), what = l.string("text").value_or("");
         if (const auto* n = l.find("input"); type == "measurement" && n && n->is_number() && n->as_number() != 1) continue;
         const double t = l.number("stream_t").value_or(0);
-        if (type == "event" && what.find("the picture is 1080p, but the card takes it for 720p59.94") != std::string::npos) cropped_from = t;
+        if (type == "event" && what.find("the picture is 1080p, but the input takes it for 720p59.94") != std::string::npos) cropped_from = t;
         if (type == "event" && what.find("the picture fits the input's format") != std::string::npos) cropped_to = t;
         if (type == "measurement" && l.string("status") == "LOCKED") {
             ++locked[l.string("format").value_or("")];
@@ -453,9 +223,8 @@ void whole_service(const std::string& profiles, bool two) {
 int main(int argc, char** argv) {
     if (argc < 3) return 2;
     const std::string part = argv[2];
-    if (part == "card") {
+    if (part == "picture") {
         picture_check();
-        card_inputs();
     } else {
         whole_service(argv[1], argc > 3);
     }

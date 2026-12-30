@@ -14,7 +14,7 @@ enum class Background {
     // scrambled, produce the long run lengths / low transition density that
     // stress SDI receiver equalizers and clock recovery. Only meaningful
     // when the exact codes reach the link: lossless files (FFV1, v210) and
-    // DeckLink output preserve them; ProRes does not.
+    // an uncompressed output preserve them; ProRes does not.
     Pathological,
     // 75% colour bars, BT.709 (white, yellow, cyan, green, magenta, red,
     // blue, black). Not SMPTE RP 219 -- a simple stand-in.

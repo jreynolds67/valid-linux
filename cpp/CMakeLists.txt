@@ -1,10 +1,9 @@
 cmake_minimum_required(VERSION 3.20)
 project(valid_analyzer LANGUAGES CXX)
 
-# The appliance (spec 5.2c): one C++ application. This file currently
-# builds the platform-neutral core library, the DeckLink layer (with a
-# software mock card everywhere, and the Blackmagic SDK binding when
-# VALID_DECKLINK is on), the `valid` executable and the tests.
+# The appliance (spec 5.2c): one C++ application. This file builds the core
+# library, the generator, the network input and output, the `valid`
+# executable and the tests.
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -57,7 +56,6 @@ add_library(valid_core
   src/calibration.cpp
   src/service.cpp
   src/logfile.cpp
-  src/route_file.cpp
   src/log_writer.cpp
   src/web.cpp
   src/password.cpp
@@ -92,7 +90,7 @@ add_library(valid_qr src/qr.cpp ${VALID_QR_VENDOR})
 target_include_directories(valid_qr PUBLIC include PRIVATE third_party)
 
 # Transport timing against the PTP frame grid (valid/transport.hpp):
-# used by every Source and by the DeckLink binding and mock card.
+# used by every Source and by the generator's output.
 add_library(valid_transport src/transport.cpp)
 target_include_directories(valid_transport PUBLIC include)
 
@@ -130,19 +128,8 @@ target_link_libraries(valid_gen PUBLIC Threads::Threads valid_qr valid_utc)
 target_include_directories(valid_core PUBLIC include)
 find_package(Threads REQUIRED)
 
-# DeckLink (spec 5.2, 15.3): capture source, generator playout and the mock
-# card are plain C++. Only src/decklink/sdk_card.cpp includes the Blackmagic
-# headers (vendored in third_party/decklink, see its README); it is built
-# when VALID_DECKLINK is on, the default on Windows. On macOS/Linux it can be
-# turned on to build against the vendored .h headers; the driver library
-# itself is loaded at run time from Desktop Video.
-if(WIN32)
-  set(_valid_decklink_default ON)
-else()
-  set(_valid_decklink_default OFF)
-endif()
 # ST 2110 diagnostics (build plan item 10): SDP parsing and the PTP /
-# audio flow layout line. Plain C++, no SDK types; the cards report into it.
+# audio flow layout line.
 add_library(valid_st2110 src/st2110.cpp)
 target_include_directories(valid_st2110 PUBLIC include)
 
@@ -151,52 +138,12 @@ add_library(valid_playout src/playout/output.cpp src/playout/v210.cpp src/playou
 target_include_directories(valid_playout PUBLIC include)
 target_link_libraries(valid_playout PUBLIC valid_gen valid_utc Threads::Threads)
 
-option(VALID_DECKLINK "Build the Blackmagic DeckLink SDK binding" ${_valid_decklink_default})
-add_library(valid_decklink
-  src/decklink/card.cpp
-  src/decklink/mock.cpp
-  src/decklink/capture.cpp
-  src/decklink/playout.cpp
-  src/decklink/timed_send.cpp
-)
-target_include_directories(valid_decklink PUBLIC include)
-target_link_libraries(valid_decklink PUBLIC valid_playout valid_gen valid_transport valid_st2110 Threads::Threads)
-if(VALID_DECKLINK)
-  set(_dl "${CMAKE_CURRENT_SOURCE_DIR}/third_party/decklink")
-  target_sources(valid_decklink PRIVATE src/decklink/sdk_card.cpp)
-  target_compile_definitions(valid_decklink PRIVATE VALID_DECKLINK_SDK=1)
-  if(WIN32)
-    # MIDL turns the SDK's .idl into DeckLinkAPI_h.h + DeckLinkAPI_i.c.
-    set(_midl_out "${CMAKE_CURRENT_BINARY_DIR}/decklink_midl")
-    file(MAKE_DIRECTORY "${_midl_out}")
-    add_custom_command(
-      OUTPUT "${_midl_out}/DeckLinkAPI_h.h" "${_midl_out}/DeckLinkAPI_i.c"
-      COMMAND midl /nologo /env x64 /h DeckLinkAPI_h.h /iid DeckLinkAPI_i.c /tlb DeckLinkAPI.tlb
-              /I "${_dl}/Win/include" /out "${_midl_out}" "${_dl}/Win/include/DeckLinkAPI.idl"
-      DEPENDS "${_dl}/Win/include/DeckLinkAPI.idl"
-      COMMENT "MIDL: DeckLink SDK interfaces")
-    # The GUID definitions are C (as C++ their consts would get internal linkage).
-    enable_language(C)
-    target_sources(valid_decklink PRIVATE "${_midl_out}/DeckLinkAPI_i.c")
-    target_include_directories(valid_decklink PRIVATE "${_midl_out}")
-    target_link_libraries(valid_decklink PRIVATE ole32 oleaut32 winmm)
-  elseif(APPLE)
-    target_sources(valid_decklink PRIVATE "${_dl}/Mac/include/DeckLinkAPIDispatch.cpp")
-    target_include_directories(valid_decklink SYSTEM PRIVATE "${_dl}/Mac/include")
-    target_link_libraries(valid_decklink PRIVATE "-framework CoreFoundation")
-  else()
-    target_sources(valid_decklink PRIVATE "${_dl}/Linux/include/DeckLinkAPIDispatch.cpp")
-    target_include_directories(valid_decklink SYSTEM PRIVATE "${_dl}/Linux/include")
-    target_link_libraries(valid_decklink PRIVATE ${CMAKE_DL_LIBS})
-  endif()
-endif()
-
 # ST 2110 on a plain network card: the receiver, and a simulated input.
 add_library(valid_net src/net/receiver.cpp src/net/sim_port.cpp src/net/sim_output.cpp)
 target_include_directories(valid_net PUBLIC include)
 target_link_libraries(valid_net PUBLIC valid_playout valid_transport valid_st2110 valid_core)   # each uses the other: InputFormat
 
-target_link_libraries(valid_core PUBLIC Threads::Threads valid_net valid_gen valid_decklink valid_transport valid_st2110 valid_qr valid_utc)
+target_link_libraries(valid_core PUBLIC Threads::Threads valid_net valid_gen valid_transport valid_st2110 valid_qr valid_utc)
 if(WIN32)
   target_link_libraries(valid_core PUBLIC ws2_32)
 endif()
@@ -353,31 +300,11 @@ set_tests_properties(generator_roundtrip PROPERTIES SKIP_RETURN_CODE 77)
 add_executable(test_timecode tests/test_timecode.cpp)
 target_link_libraries(test_timecode PRIVATE valid_core)
 add_test(NAME timecode COMMAND test_timecode)
-set_tests_properties(timecode PROPERTIES RUN_SERIAL TRUE)   # as decklink_realtime below
-
-add_executable(test_decklink tests/test_decklink.cpp)
-target_link_libraries(test_decklink PRIVATE valid_core valid_decklink)
-foreach(part stepped realtime)
-  add_test(NAME decklink_${part} COMMAND test_decklink "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles" ${part})
-endforeach()
-# Its mock cards run in real time, as service below.
-set_tests_properties(decklink_realtime PROPERTIES RUN_SERIAL TRUE)
-
-add_executable(test_timed_send tests/test_timed_send.cpp)
-target_link_libraries(test_timed_send PRIVATE valid_decklink)
-if(WIN32)
-  target_link_libraries(test_timed_send PRIVATE winmm)
-endif()
-add_test(NAME timed_send COMMAND test_timed_send)
-# Times every picture against a real clock, as web below.
-set_tests_properties(timed_send PROPERTIES RUN_SERIAL TRUE)
-add_executable(test_input_group tests/test_input_group.cpp)
-target_link_libraries(test_input_group PRIVATE valid_decklink)
-add_test(NAME input_group COMMAND test_input_group)
+set_tests_properties(timecode PROPERTIES RUN_SERIAL TRUE)   # against the clock
 
 add_executable(test_format_change tests/test_format_change.cpp)
-target_link_libraries(test_format_change PRIVATE valid_core valid_decklink)
-add_test(NAME format_change_card COMMAND test_format_change "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles" card)
+target_link_libraries(test_format_change PRIVATE valid_core)
+add_test(NAME format_change_picture COMMAND test_format_change "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles" picture)
 add_test(NAME format_change_service COMMAND test_format_change "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles" service)
 add_test(NAME format_change_two_inputs COMMAND test_format_change "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles" service two)
 
@@ -428,7 +355,7 @@ add_test(NAME transport COMMAND test_transport)
 add_executable(test_service tests/test_service.cpp)
 target_link_libraries(test_service PRIVATE valid_core valid_gen)
 add_test(NAME service COMMAND test_service "${CMAKE_CURRENT_SOURCE_DIR}/..")
-# Its mock cards run in real time.
+# Its inputs run in real time.
 set_tests_properties(service PROPERTIES RUN_SERIAL TRUE)
 add_test(NAME service_media COMMAND test_service "${CMAKE_CURRENT_SOURCE_DIR}/.." --media)
 set_tests_properties(service_media PROPERTIES SKIP_RETURN_CODE 77)

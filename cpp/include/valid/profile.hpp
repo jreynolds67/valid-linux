@@ -16,7 +16,7 @@
 
 namespace valid::profile {
 
-// What the input actually is (from the DeckLink's format detection, or a
+// What the input actually is (from the RTP stamps and the picture's size, or a
 // file's metadata).
 struct InputFormat {
     int width = 0, height = 0;

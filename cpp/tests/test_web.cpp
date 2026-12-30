@@ -435,7 +435,7 @@ int main() {
     struct Watch { long long encoded; std::size_t parts; double worst_ms; bool multipart; std::size_t color_parts; int offered, with_chroma; bool octet; };
     // A 4:2:2 chroma source for the colour run: it attaches chroma only
     // when the server asked for it after the previous frame, as
-    // DeckLinkSource does.
+    // a live input does.
     std::vector<std::uint8_t> wcb(960 * 1080, 100), wcr(960 * 1080, 160);
     video::Frame cfr = fr.f;
     cfr.cb = wcb.data();

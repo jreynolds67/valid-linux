@@ -10,7 +10,7 @@
 //
 // File format (JSON):
 //   { "entries": [ { "mode": "VALID", "format": "1920x1080p59.94",
-//                    "source": "decklink", "k_cal_ms": 0.123,
+//                    "source": "st2110", "k_cal_ms": 0.123,
 //                    "measured": "2026-12-06", "note": "..." } ] }
 #pragma once
 

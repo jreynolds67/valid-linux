@@ -6,7 +6,7 @@
 // Per frame k (t = k/fps) the analyzer receives that frame's features
 // (Python's polar row and flash metric, so video acquisition is bypassed
 // with set_clock) and the audio samples belonging to that frame period, in
-// the DeckLink-like 800/801-sample cadence, each block timestamped by its
+// the 800/801-sample cadence, each block timestamped by its
 // first sample. Every live measurement must correspond to a batch
 // (audio epoch, video epoch) pair; the per-cycle deltas may differ only by
 // the hand fit's sliding window (live) versus the whole recording (batch).

@@ -5,7 +5,7 @@
 // the video half of python_deprecated/tools/decode/pipeline.py at commit 61b5f13).
 //
 // Input is full-range 8-bit luma on the coded raster, the same as the
-// reference. Conversion from the DeckLink's 10-bit v210 belongs to the
+// reference. Conversion from the wire's 10-bit samples belongs to the
 // capture layer, not here.
 #pragma once
 
