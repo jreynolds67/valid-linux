@@ -28,8 +28,8 @@ std::int64_t unwrap(std::uint32_t rtp, std::int64_t tai_ns, std::int64_t rate) {
 
 }  // namespace
 
-Receiver::Receiver(const profile::InputFormat& fmt, int channels)
-    : fmt_(fmt), ch_(channels), rate_(static_cast<std::int64_t>(std::llround(fmt.sample_rate))),
+Receiver::Receiver(const profile::InputFormat& fmt)
+    : fmt_(fmt), ch_(fmt.audio_channels), rate_(static_cast<std::int64_t>(std::llround(fmt.sample_rate))),
       timer_(fmt.width, fmt.height, fmt.fps_num, fmt.fps_den) {}
 
 void Receiver::origin(std::int64_t tai_ns) {
@@ -223,18 +223,36 @@ std::optional<source::Unit> Receiver::pop() {
     return current_.u;
 }
 
-NetSource::NetSource(std::unique_ptr<Port> port) : port_(std::move(port)), rx_(port_->format(), port_->channels()) {}
+NetSource::NetSource(std::unique_ptr<Port> port) : port_(std::move(port)), rx_(port_->format()) {}
 
 source::Unit NetSource::next() {
     for (;;) {
         if (interrupted()) return {};
         if (const auto u = rx_.pop()) return *u;
-        if (ended_) return {};
+        if (ended_) {
+            source::Unit end;
+            end.text = port_->end_reason();
+            return end;
+        }
+        port_->want_color(want_color());
         if (!port_->feed(rx_)) {
             ended_ = true;
             rx_.finish();
         }
+        std::lock_guard<std::mutex> lk(m_);
+        counts_ = rx_.counts();
+        transport_ = rx_.transport();
     }
+}
+
+transport::Reading NetSource::transport() const {
+    std::lock_guard<std::mutex> lk(m_);
+    return transport_;
+}
+
+Counts NetSource::counts() const {
+    std::lock_guard<std::mutex> lk(m_);
+    return counts_;
 }
 
 }  // namespace valid::net

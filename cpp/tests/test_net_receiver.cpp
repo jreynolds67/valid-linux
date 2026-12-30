@@ -84,7 +84,7 @@ struct Line {
 static Line line(int num, int den, net::SimOptions o, double seconds = 5) {
     Line l;
     net::SimPort port(std::make_unique<Plain>(num, den, seconds), 2, std::move(o));
-    net::Receiver r(port.format(), 2);
+    net::Receiver r(port.format());
     double t0 = NAN;
     for (bool more = true; more;) {
         more = port.feed(r);

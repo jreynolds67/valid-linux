@@ -22,6 +22,7 @@
 #include "valid/logfile.hpp"
 #include "valid/live.hpp"
 #include "valid/profile.hpp"
+#include "valid/net/receiver.hpp"
 #include "valid/service.hpp"
 #include "valid/single_instance.hpp"
 #include "valid/source.hpp"
@@ -228,6 +229,8 @@ int cmd_run(int argc, char** argv) {
     if (web && cfg.panel_enabled) {
         gen::LiveGenerator* live = output ? static_cast<gen::LiveGenerator*>(output.get())
                                           : dynamic_cast<gen::LiveGenerator*>(srcs.front().get());
+        if (auto* n = dynamic_cast<net::NetSource*>(srcs.front().get()); !live && n)   // simulated: its sender
+            live = dynamic_cast<gen::LiveGenerator*>(n->simulated());
         gen::GeneratorConfig base;  // without a running one: the deployment format
         base.format = gen::find_format("1080p59.94");
         panel = std::make_unique<genpanel::Panel>(cfg.panel, *web, genbridge::hooks(base, live, cfg.panel.fonts_dir));

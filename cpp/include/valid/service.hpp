@@ -16,6 +16,8 @@
 //     //    device "mock" may add "mock_st2110": true or { "ptp_locked": true,
 //     //    "margin_ns": 25, "grandmaster": "...", "channel_order": "SMPTE2110.(51,ST,...)",
 //     //    "ptime_ms": 1, "audio_sdp_files": ["a.sdp"] } to pretend to be a 2110 card
+//     // or { "type": "st2110", "device": "sim", "channels": 16, ...generator settings... }
+//     //    (a simulated ST 2110 network input; no real network card yet)
 //     // or { "type": "generator", ...generator settings...,  (in-app loopback;
 //     //        "max_frames": 0 }  > 0 ends the run after that many frames)
 //     "output": { "type": "decklink", "device": "0", "preroll_frames": 60,
@@ -104,13 +106,17 @@ namespace valid::service {
 // One input (spec 5.2): a file, the in-app loopback, or a DeckLink.
 struct InputConfig {
     int index = 0;                    // 0-based position in "inputs" (input 1 is 0)
-    std::string type = "file";        // "file" | "generator" | "decklink"
+    std::string type = "file";        // "file" | "generator" | "decklink" | "st2110"
     std::string path, audio_path;
     bool realtime = true, loop = false;
     // type "generator": the in-app loopback (spec 15). Its settings
     // stay with the source; the analyzer never sees them.
     gen::GeneratorConfig generator;
     long long generator_max_frames = 0;  // 0: until stopped
+    // type "st2110": a plain network card (valid/net). Only device "sim" so
+    // far: a simulated input, sent by a generator with the settings above.
+    std::string net_device = "sim";
+    int net_channels = 16;
     // type "decklink": live capture (spec 5.2).
     std::string decklink_device = "0", decklink_mode = "1080p59.94";
     int decklink_channels = 16;

@@ -395,6 +395,11 @@ foreach(case clean faults stamps)
   add_test(NAME net_receiver_${case} COMMAND test_net_receiver "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles" ${case})
 endforeach()
 
+add_executable(test_net_service tests/test_net_service.cpp)
+target_link_libraries(test_net_service PRIVATE valid_core)
+add_test(NAME net_service COMMAND test_net_service "${CMAKE_CURRENT_SOURCE_DIR}/..")
+set_tests_properties(net_service PROPERTIES RUN_SERIAL TRUE)   # its generators run in real time
+
 add_executable(test_missing_sound tests/test_missing_sound.cpp)
 target_link_libraries(test_missing_sound PRIVATE valid_core valid_decklink)
 add_test(NAME missing_sound COMMAND test_missing_sound "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles")
