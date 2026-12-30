@@ -1,0 +1,31 @@
+# Reference media — large binaries, kept out of history (see README.md).
+media/
+*.mov
+*.mxf
+*.wav
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Characterization output and service logs
+out/
+logs/
+
+# Build
+build/
+dist/
+*.egg-info/
+compile_commands.json
+
+# OS
+.DS_Store
+
+# Generator text editor (web UI): saved text, operator fonts, rendered files
+config/generator_text.json
+config/web_ui.json
+config/generator_password.json
+config/channel_labels.json
+fonts/
+renders/
