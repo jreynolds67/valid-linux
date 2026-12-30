@@ -47,6 +47,12 @@ constexpr double kSnapMinFraction = 0.04;
 // how far round each: the reach of locate_clock's smoothing (4 sigma, 8 px)
 // and a little more.
 constexpr int kLocateTries = 4;
+// Round a clock that was found, in ring radii: all of it, also when the circle
+// came out too small. What moves farther out is not the clock's.
+constexpr double kClockReach = 1.5;
+// Something out there that moves more than this share of the clock's own
+// movement can move the clock's edge in the map.
+constexpr double kOtherMotion = 0.5;
 constexpr int kLeaveOutMargin = 12;
 constexpr double kFrameTolerance = 0.5;   // fraction of a frame period
 constexpr double kAudioTolerance = 1e-3;  // s; packet time vs sample count
@@ -580,6 +586,17 @@ std::optional<video::ClockGeometry> Analyzer::locate_step(const video::Frame& f,
             }
         }
         if (const auto why = implausible_clock(g, anywhere)) throw std::runtime_error(*why);
+        // locate_clock takes the clock's edge at a share of the strongest movement
+        // in the picture. Where that is something else, such as the digits of
+        // a burned-in timecode, the clock comes out too small, or part of it
+        // only: look at the clock alone.
+        const double reach = kClockReach * g.ring_radius;
+        const auto peaks = motion_.peaks(g.center_x, g.center_y, reach);
+        if (peaks.outside > kOtherMotion * peaks.inside) {
+            motion_.clear_outside(g.center_x, g.center_y, reach);
+            const auto alone = video::locate_clock(motion_.activity(), f.width, f.height, nullptr);
+            if (!implausible_clock(alone, anywhere)) g = alone;
+        }
         if (!left_out.empty()) emit(t_s, "clock search: left out what else moved," + left_out);
         out = g;
         acquire_failed_ = false;

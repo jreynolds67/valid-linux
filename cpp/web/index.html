@@ -394,6 +394,7 @@
   .gen-row input:disabled, .gen-font select:disabled { opacity: .5; }
   .gen-row input.bad { border-color: var(--red); }
   .gen-row .rm { padding: 4px 0; }
+  .gen-tc { display: flex; flex-wrap: wrap; gap: 4px 14px; }
   .gen-font { display: flex; align-items: center; gap: 8px; margin: 10px 0 6px; font-size: 13px; }
   .gen-font select { width: auto; flex: 1; }
   .gen-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
@@ -1736,13 +1737,59 @@ const GEN = { W: 1920, H: 1080, R: 0.1896 * 1080, IN: 0.845, OUT: 1.05 };
 // generator in this build) fall back to the browser's own text rendering.
 // fixed: the format and level labels the generator draws itself, per font.
 // qr: where it draws its QR code.
-const genLayout = { map: new Map(), fixed: new Map(), qr: null, timer: null, seq: 0, ok: true };
+// tc: where the burned-in timecode may not be (timecode_limits).
+const genLayout = { map: new Map(), fixed: new Map(), qr: null, tc: null, timer: null, seq: 0, ok: true };
 function genFixed() {
   const labels = (gen.draft && genLayout.fixed.get(gen.draft.font)) || [];
   return genLayout.qr && gen.server && gen.server.show_qr ? [...labels, { what: "qr", ...genLayout.qr }] : labels;
 }
 const GEN_FIXED = { format: "video format marker", level: "audio level marker", qr: "QR code" };
-function genKey(font, l) { return JSON.stringify([font, l.text, l.size]); }
+function genKey(font, l) { return JSON.stringify([font, l.tc ? null : l.text, l.size]); }
+// The burned-in timecode is the last of the draft's lines, marked tc, with
+// show and background; the server keeps it apart from the lines.
+const TC_TEXT = "10:23:45;12", TC_NEW = { show: false, background: true, x: 0.36, y: 0.86, size: 0.07, color: "#808080" };
+function genDraftOf(st) {
+  return { font: st.font || "", lines: [...(st.lines || []).map((l) => ({ ...l })), { ...TC_NEW, ...st.timecode, text: TC_TEXT, tc: true }] };
+}
+function genBody(d) {
+  const { tc, text, ...timecode } = d.lines.find((l) => l.tc);
+  return { font: d.font, lines: d.lines.filter((l) => !l.tc), timecode };
+}
+const genSaved = (st) => JSON.stringify([st.font, st.lines, st.timecode]);
+const genShown = (l) => !l.tc || l.show;
+// The nearest place where a box is clear of the clock, the QR code and the
+// picture's edges, as the generator puts it (timecode_place in
+// timecode_burn.cpp; change both together).
+function tcPlace(x, y, w, h) {
+  const l = genLayout.tc, six = (v) => Math.floor(v / 6) * 6, two = (v) => Math.floor(v / 2) * 2;
+  if (!l) return { x, y };
+  const within = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  const clear = (x, y) => {
+    if (x < l.x0 || y < l.y0 || x + w > l.x1 || y + h > l.y1) return false;
+    if (x < l.qx1 && l.qx0 < x + w && y < l.qy1 && l.qy0 < y + h) return false;
+    return Math.hypot(within(l.cx, x, x + w) - l.cx, within(l.cy, y, y + h) - l.cy) >= l.r;
+  };
+  const xmax = Math.max(l.x0, six(l.x1 - w)), ymax = Math.max(l.y0, two(l.y1 - h));
+  x = within(six(x), l.x0, xmax); y = within(two(y), l.y0, ymax);
+  if (clear(x, y)) return { x, y };
+  let best = null, least = Infinity;
+  const consider = (px, py) => {
+    if (!clear(px, py)) return false;
+    const d = Math.hypot(px - x, py - y);
+    if (d < least) { best = { x: px, y: py }; least = d; }
+    return true;
+  };
+  for (const dir of [-1, 1]) {
+    for (let py = y + 2 * dir; py >= l.y0 && py <= ymax; py += 2 * dir) if (consider(x, py)) break;
+    for (let px = x + 6 * dir; px >= l.x0 && px <= xmax; px += 6 * dir) if (consider(px, y)) break;
+  }
+  return best || { x: within(six((l.x0 + l.x1 - w) / 2), l.x0, xmax), y: ymax };
+}
+// Its top left corner, in picture pixels, for a box of this size.
+function genAt(l, w, h) {
+  const x = Math.round(l.x * GEN.W), y = Math.round(l.y * GEN.H);
+  return l.tc ? tcPlace(x, y, w, h) : { x: x & ~1, y };
+}
 const gen = { server: null, draft: null, dirty: false, sel: 0, allowed: false, fontsLoaded: new Map(), enabled: false };
 const genCtx = document.createElement("canvas").getContext("2d");
 
@@ -1766,8 +1813,7 @@ function genCssFont(px) {
 function genBox(l) {
   const lay = gen.draft && genLayout.map.get(genKey(gen.draft.font, l));
   if (lay) {
-    const x = Math.round(l.x * GEN.W) & ~1, y = Math.round(l.y * GEN.H);
-    return { exact: lay, x, y, w: lay.w, h: lay.h };
+    return { exact: lay, ...genAt(l, lay.w, lay.h), w: lay.w, h: lay.h };
   }
   // The generator scales a font so ascender-to-descender = the line height
   // (stb_truetype ScaleForPixelHeight), not so the em = it, as CSS does.
@@ -1779,13 +1825,14 @@ function genBox(l) {
   genCtx.font = genCssFont(px);
   const m = genCtx.measureText(l.text || " ");
   const asc = m.fontBoundingBoxAscent ?? px * 0.8, desc = m.fontBoundingBoxDescent ?? px * 0.2;
-  const x = Math.round(l.x * GEN.W) & ~1, y = Math.round(l.y * GEN.H);
-  return { px, x, y, w: Math.ceil(m.width) + 4, h: Math.ceil(asc + desc) + 2, base: y + asc };
+  const w = Math.ceil(m.width) + 4, h = Math.ceil(asc + desc) + 2, { x, y } = genAt(l, w, h);
+  return { px, x, y, w, h, base: y + asc };
 }
 
 // Warnings the generator would also give: text crossing the clock ring is
 // drawn over by it; text past the right or bottom edge is cut off.
 function genWarnings(l) {
+  if (!genShown(l)) return [];
   const b = genBox(l), cx = GEN.W / 2, cy = GEN.H / 2, w = [];
   const nx = Math.min(Math.max(cx, b.x), b.x + b.w), ny = Math.min(Math.max(cy, b.y), b.y + b.h);
   const near = Math.hypot(nx - cx, ny - cy);
@@ -1813,10 +1860,12 @@ function genDraw() {
                svg("circle", { class: "clock-zone", cx, cy, r: GEN.R * GEN.IN }));
   if (!gen.draft) return;
   gen.draft.lines.forEach((l, i) => {
+    if (!genShown(l)) return;
     const b = genBox(l), warn = genWarnings(l).length > 0;
     const g = svg("g", { class: "gl" + (i === gen.sel ? " sel" : "") + (warn ? " warn" : ""), "data-i": i,
                           "data-x": b.x, "data-y": b.y, "data-w": b.w, "data-h": b.h, "data-size": l.size });
     g.append(svg("rect", { class: "box", x: b.x - 3, y: b.y - 3, width: b.w + 6, height: b.h + 6 }));
+    if (l.tc && l.background) g.append(svg("rect", { x: b.x, y: b.y, width: b.w, height: b.h, fill: "#000" }));
     if (b.exact && b.exact.png) {
       // Glyph coverage as a luminance mask over a rect in the line's colour.
       const id = "gm" + i;
@@ -1857,8 +1906,8 @@ function genDraw() {
 function genBoxNow(i) {
   const l = gen.draft.lines[i], g = $("gen-svg").querySelector(`.gl[data-i="${i}"]`);
   if (!g) return genBox(l);
-  const k = l.size / g.dataset.size;
-  return { x: Math.round(l.x * GEN.W) & ~1, y: Math.round(l.y * GEN.H), w: g.dataset.w * k, h: g.dataset.h * k };
+  const k = l.size / g.dataset.size, w = g.dataset.w * k, h = g.dataset.h * k;
+  return { ...genAt(l, w, h), w, h };
 }
 
 // Drawn over the lines: the picture's center lines, the center ticks of the
@@ -1875,7 +1924,7 @@ function genOverlay(snap) {
   if (snap && snap.y != null) line("snap", 0, snap.y, GEN.W, snap.y);
   const dragging = svgEl.classList.contains("dragging");
   gen.draft.lines.forEach((l, i) => {
-    if (i !== gen.sel && !dragging) return;
+    if (!genShown(l) || (i !== gen.sel && !dragging)) return;
     const b = genBoxNow(i), x0 = b.x - 3, y0 = b.y - 3, x1 = b.x + b.w + 3, y1 = b.y + b.h + 3;
     const cx = b.x + b.w / 2, cy = b.y + b.h / 2, t = 7 * px, cls = i === gen.sel ? "tick" : "tick other";
     line(cls, cx, y0 - t, cx, y0); line(cls, cx, y1, cx, y1 + t);
@@ -1896,16 +1945,17 @@ function genRequestLayout() {
   if (!gen.draft || !genLayout.ok || !gen.server) return;
   const font = gen.draft.font;  // with none, only the QR code can be placed
   const missing = () => font ? gen.draft.lines.filter((l) => l.text && !genLayout.map.has(genKey(font, l))) : [];
+  const tc = gen.draft.lines.find((l) => l.tc);
   if (genLayout.fixed.has(font) && !missing().length) return;
   clearTimeout(genLayout.timer);
   genLayout.timer = setTimeout(async () => {
-    const lines = missing();
+    const lines = missing(), sent = { ...tc };
     if (!lines.length && genLayout.fixed.has(font)) return;
     const seq = ++genLayout.seq;
     let r;
     try {
       r = await fetch("api/generator/layout", { method: "POST", headers: { "Content-Type": "application/json" },
-                                                body: JSON.stringify({ font, lines }) });
+                                                body: JSON.stringify({ font, lines: lines.filter((l) => !l.tc), timecode: genBody({ font, lines: [sent] }).timecode }) });
     } catch (e) { return; }
     if (r.status === 503) { genLayout.ok = false; return; }  // no generator in this build: browser fallback
     if (r.status === 429) { setTimeout(genRequestLayout, 250); return; }  // another tab here is laying out too
@@ -1915,7 +1965,10 @@ function genRequestLayout() {
       GEN.W = d.width; GEN.H = d.height; GEN.R = 0.1896 * d.height;
       $("gen-svg").setAttribute("viewBox", `0 0 ${GEN.W} ${GEN.H}`);
     }
-    d.lines.forEach((lay, k) => { if (lay) genLayout.map.set(genKey(font, lines[k]), lay); });
+    const plain = lines.filter((l) => !l.tc);
+    d.lines.forEach((lay, k) => { if (lay) genLayout.map.set(genKey(font, plain[k]), lay); });
+    genLayout.tc = d.timecode || null;
+    if (d.timecode && d.timecode.png) genLayout.map.set(genKey(font, sent), d.timecode);
     genLayout.fixed.set(font, d.fixed || []);
     genLayout.qr = d.qr || null;
     while (genLayout.map.size > 200) genLayout.map.delete(genLayout.map.keys().next().value);
@@ -1976,6 +2029,7 @@ function genRows() {
   gen.draft.lines.forEach((l, i) => {
     const row = document.createElement("div");
     row.className = "gen-row" + (i === gen.sel ? " sel" : "");
+    const minSize = l.tc ? lim.min_timecode_size : lim.min_size, maxSize = l.tc ? lim.max_timecode_size : lim.max_size;
     const mk = (type, value, attrs, apply) => {
       const inp = document.createElement("input");
       inp.type = type; inp.value = value; inp.disabled = dis;
@@ -1990,23 +2044,43 @@ function genRows() {
       return inp;
     };
     const num = (lo, hi) => (v) => { const n = parseFloat(v) / 100; return isFinite(n) && n >= lo && n <= hi ? n : null; };
-    const txt = mk("text", l.text, { maxlength: lim.max_text_bytes, placeholder: "ident text" }, (v) => {
+    if (l.tc) {
+      const both = document.createElement("span");
+      both.className = "gen-tc";
+      const box = (key, label, tip) => {
+        const lab = document.createElement("label"), inp = document.createElement("input");
+        lab.className = "qr-show";
+        inp.type = "checkbox"; inp.checked = l[key]; inp.disabled = dis || (key === "background" && !l.show);
+        inp.addEventListener("change", () => {
+          l[key] = inp.checked;
+          if (l.show) gen.sel = i;
+          genChanged(true);
+          $("gen-lines").children[i].querySelectorAll("input[type=checkbox]")[key === "show" ? 0 : 1].focus();
+        });
+        lab.append(inp, " " + label);
+        tipOn(lab, tip);
+        both.append(lab);
+      };
+      box("show", "Timecode", "g_tc");
+      box("background", "Background", "g_tc_bg");
+      row.append(both);
+    } else tipOn(mk("text", l.text, { maxlength: lim.max_text_bytes, placeholder: "ident text" }, (v) => {
       if (!v || new TextEncoder().encode(v).length > lim.max_text_bytes) return false;
       l.text = v; return true;
-    });
-    tipOn(txt, "g_text");
-    mk("color", l.color.toLowerCase(), { "data-help": "g_color" }, (v) => { l.color = v.toUpperCase(); return true; });
+    }), "g_text");
+    mk("color", l.color.toLowerCase(), { "data-help": l.tc ? "g_tc_color" : "g_color" }, (v) => { l.color = v.toUpperCase(); return true; });
     const set = (key, lo, hi) => (v) => { const n = num(lo, hi)(v); if (n === null) return false; l[key] = n; return true; };
-    mk("number", genPct(l.size), { min: lim.min_size * 100, max: lim.max_size * 100, step: 0.1, "data-help": "g_size" },
-       set("size", lim.min_size, lim.max_size));
+    mk("number", genPct(l.size), { min: minSize * 100, max: maxSize * 100, step: 0.1, "data-help": l.tc ? "g_tc_size" : "g_size" },
+       set("size", minSize, maxSize));
     mk("number", genPct(l.x), { min: 0, max: lim.max_pos * 100, step: 0.1, "data-help": "g_x" }, set("x", 0, lim.max_pos));
     mk("number", genPct(l.y), { min: 0, max: lim.max_pos * 100, step: 0.1, "data-help": "g_y" }, set("y", 0, lim.max_pos));
+    if (l.tc) { box.append(row); return; }
     const rm = ctlButton("✕", () => { gen.draft.lines.splice(i, 1); gen.sel = Math.min(gen.sel, gen.draft.lines.length - 1); genChanged(true); }, !dis);
     rm.classList.add("rm"); tipOn(rm, "g_remove");
     row.append(rm);
     box.append(row);
   });
-  $("gen-add").disabled = dis || gen.draft.lines.length >= lim.max_lines;
+  $("gen-add").disabled = dis || gen.draft.lines.length > lim.max_lines;  // with the timecode
   function markSel() { [...box.children].forEach((r, k) => r.classList.toggle("sel", k === gen.sel)); }
 }
 
@@ -2026,8 +2100,8 @@ function genMessage(text, cls) { const m = $("gen-msg"); m.textContent = text; m
 function genStatus() {
   const warns = [];
   if (gen.draft) {
-    if (!gen.draft.font && gen.draft.lines.length) warns.push("No font chosen: the generator draws no text.");
-    gen.draft.lines.forEach((l, i) => { for (const w of genWarnings(l)) warns.push(`Line ${i + 1} ${w}.`); });
+    if (!gen.draft.font && gen.draft.lines.some(genShown)) warns.push("No font chosen: the generator draws no text.");
+    gen.draft.lines.forEach((l, i) => { for (const w of genWarnings(l)) warns.push(`${l.tc ? "The timecode" : `Line ${i + 1}`} ${w}.`); });
     const st = gen.draft.font && gen.fontsLoaded.get(gen.draft.font);
     if (st === "failed") warns.push("This font could not be loaded for the preview; sizes shown are approximate.");
   }
@@ -2048,19 +2122,21 @@ function genChanged(rebuildRows) {
 }
 
 function genApplyServer(st, force) {
+  // The offsets' banner is where the timecode may not be.
+  if (gen.server && JSON.stringify(gen.server.offsets) !== JSON.stringify(st.offsets)) genLayout.fixed.clear();
   gen.server = st;
   if (st.access) { gen.allowed = !!st.access.allowed; pwAccess = st.access; }
   genGate();
   // Another browser's save does not overwrite edits in progress here.
   if (force || !gen.dirty) {
-    gen.draft = { font: st.font || "", lines: (st.lines || []).map((l) => ({ ...l })) };
+    gen.draft = genDraftOf(st);
     gen.dirty = false;
     gen.sel = Math.min(gen.sel, Math.max(0, gen.draft.lines.length - 1));
     genRows();
-  } else if (JSON.stringify({ font: st.font, lines: st.lines }) !== JSON.stringify(gen.lastSaved)) {
+  } else if (genSaved(st) !== gen.lastSaved) {
     genMessage("The generator text was changed from another browser. Revert to load it, or Save to replace it.", "warn");
   }
-  gen.lastSaved = { font: st.font, lines: st.lines };
+  gen.lastSaved = genSaved(st);
   genEnsureFont(gen.draft.font);
   genFonts(); genDraw(); genStatus(); offFromServer(false); toneFromServer(false); voiceFromServer(false); qrFromServer(); tcFromServer(); picFromServer();
 }
@@ -2206,8 +2282,11 @@ $("gen-svg").addEventListener("pointerdown", (ev) => {
   if (!handle) { gen.sel = i; genRows(); genDraw(); }
   if (!gen.allowed) return;
   const toPic = (e) => new DOMPoint(e.clientX, e.clientY).matrixTransform(svgEl.getScreenCTM().inverse());
-  const p0 = toPic(ev), b0 = genBoxNow(i), { x: x0, y: y0, size: size0 } = gen.draft.lines[i];
-  const lim = gen.server.limits || {}, max = lim.max_pos ?? 0.98;
+  const p0 = toPic(ev), b0 = genBoxNow(i), { size: size0 } = gen.draft.lines[i];
+  // The timecode can be shown elsewhere than its fields say (tcPlace).
+  const { x: x0, y: y0 } = gen.draft.lines[i].tc ? { x: b0.x / GEN.W, y: b0.y / GEN.H } : gen.draft.lines[i];
+  const lim = gen.server.limits || {}, max = lim.max_pos ?? 0.98, isTc = gen.draft.lines[i].tc;
+  const most = (isTc ? lim.max_timecode_size : lim.max_size) ?? 0.25, least = (isTc ? lim.min_timecode_size : lim.min_size) ?? 0.01;
   const at = (v) => Math.min(max, Math.max(0, Math.round(v * 10000) / 10000));  // 0.01 %, so a snap lands on the pixel
   svgEl.setPointerCapture(ev.pointerId);
   svgEl.classList.add("dragging");
@@ -2220,7 +2299,7 @@ $("gen-svg").addEventListener("pointerdown", (ev) => {
     if (free) return null;
     const near = GEN_SNAP_PX / svgEl.getScreenCTM().a, cx = l.x * GEN.W + b0.w / 2, cy = l.y * GEN.H + b0.h / 2;
     const xs = [GEN.W / 2], ys = [GEN.H / 2], snap = {};
-    gen.draft.lines.forEach((_, k) => { if (k !== i) { const b = genBoxNow(k); xs.push(b.x + b.w / 2); ys.push(b.y + b.h / 2); } });
+    gen.draft.lines.forEach((o, k) => { if (k !== i && genShown(o)) { const b = genBoxNow(k); xs.push(b.x + b.w / 2); ys.push(b.y + b.h / 2); } });
     const nearest = (ts, c) => ts.filter((t) => Math.abs(t - c) <= near).sort((a, b) => Math.abs(a - c) - Math.abs(b - c))[0];
     const sx = nearest(xs, cx), sy = nearest(ys, cy);
     const nx = sx === undefined ? -1 : (sx - b0.w / 2) / GEN.W, ny = sy === undefined ? -1 : (sy - b0.h / 2) / GEN.H;
@@ -2237,7 +2316,7 @@ $("gen-svg").addEventListener("pointerdown", (ev) => {
     if (west) k = Math.min(k, (b0.x + b0.w) / b0.w);  // the far corner stays put, so stop at the picture's edge
     if (north) k = Math.min(k, (b0.y + b0.h) / b0.h);
     const size = Math.floor(size0 * k * 1000 + 1e-6) / 1000;
-    l.size = Math.min(lim.max_size ?? 0.25, Math.max(lim.min_size ?? 0.01, size));
+    l.size = Math.min(most, Math.max(least, size));
     k = l.size / size0;
     l.x = west ? at((b0.x + b0.w * (1 - k)) / GEN.W) : x0;
     l.y = north ? at((b0.y + b0.h * (1 - k)) / GEN.H) : y0;
@@ -2257,6 +2336,8 @@ $("gen-svg").addEventListener("pointerdown", (ev) => {
     svgEl.removeEventListener("pointermove", move);
     svgEl.removeEventListener("lostpointercapture", up);
     svgEl.classList.remove("dragging", "resizing", "nw", "ne", "sw", "se");
+    const l = gen.draft.lines[i];
+    if (l && l.tc && gen.dirty) { const b = genBoxNow(i); l.x = at(b.x / GEN.W); l.y = at(b.y / GEN.H); genPlace(i); }
     genDraw();
   };
   svgEl.addEventListener("pointermove", move);
@@ -2266,15 +2347,15 @@ new ResizeObserver(() => genOverlay()).observe($("gen-canvas"));  // handles kee
 
 $("gen-font").addEventListener("change", (e) => { gen.draft.font = e.target.value; genEnsureFont(gen.draft.font); genChanged(false); });
 $("gen-add").addEventListener("click", () => {
-  const last = gen.draft.lines[gen.draft.lines.length - 1];
-  gen.draft.lines.push({ text: "NEW LINE", x: last ? last.x : 0.05, y: last ? Math.min(0.9, last.y + last.size * 1.4) : 0.05,
+  const n = gen.draft.lines.length - 1, last = gen.draft.lines[n - 1];  // the timecode stays the last
+  gen.draft.lines.splice(n, 0, { text: "NEW LINE", x: last ? last.x : 0.05, y: last ? Math.min(0.9, last.y + last.size * 1.4) : 0.05,
                          size: last ? last.size : 0.045, color: "#FFFFFF" });
-  gen.sel = gen.draft.lines.length - 1;
+  gen.sel = n;
   genChanged(true);
 });
 $("gen-revert").addEventListener("click", () => { genMessage(""); genApplyServer(gen.server, true); });
 $("gen-save").addEventListener("click", async () => {
-  const d = await genSend("PUT", "api/generator", gen.draft);
+  const d = await genSend("PUT", "api/generator", genBody(gen.draft));
   if (!d) return;
   // The panel saves it and sends the new state to every browser.
   gen.dirty = false;
@@ -3240,6 +3321,10 @@ const TIPS = {
   g_text: ["Text", `What this line says, for example a source or studio name. A line can have up to 120 characters, and there can be 8 lines.`],
   g_color: ["Color", `The color of this line. White is the easiest to read.`],
   g_size: ["Size", `The height of this line as a percentage of picture height, from 1 to 25%. 4.5% is about 49 picture lines at 1080.`],
+  g_tc: ["Timecode", `Shows the time of day in the picture, with the same numbers as the ancillary timecode. Drag it to where you want it. It keeps clear of the clock and the QR code, because the analyzer reads those.`],
+  g_tc_bg: ["Background", `Puts the timecode on a black box. Without it, only the digits show, with a black outline.`],
+  g_tc_color: ["Color", `The color of the digits, normally a middle gray. The frame number changes all the time, and brighter digits make it harder for a lip sync reader to find the clock in the picture. Very dark ones can do that too.`],
+  g_tc_size: ["Size", `The height of the timecode as a percentage of picture height, from 4 to 12%.`],
   g_x: ["X position", `How far the left edge of this line is from the left of the picture, from 0 to 98% of its width.`],
   g_y: ["Y position", `How far the top of this line is from the top of the picture, from 0 to 98% of its height.`],
   g_step: ["Nudge", `Moves the value by 0.1. Hold Shift for 1, or hold the button to repeat.`],

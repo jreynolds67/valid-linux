@@ -148,8 +148,9 @@ private:
     // Timecode of frame k, by the same clock as the codes.
     timecode::Timecode timecode_of(std::int64_t k);
     void switch_timecode(bool on);
+    void draw_burn(const gen::TimecodeBurn& b, const timecode::Timecode& t);
     timecode::Counter timecode_{60000, 1001};
-    std::int64_t local_offset_s_ = 0;
+    std::int64_t local_offset_s_ = 0, local_offset_k_ = -1;   // read at picture ..k_
     // What the card was last told; empty: nothing yet. It keeps its ancillary
     // stream on when VALID is ended hard, so each start says off as well as on.
     std::optional<bool> timecode_on_;

@@ -88,6 +88,11 @@ public:
     // Zeroes the activity where `area` (width x height) is set, and `margin`
     // pixels round it.
     void clear(const std::vector<std::uint8_t>& area, int margin);
+    // The strongest activity inside a circle and outside it.
+    struct Peaks { float inside = 0, outside = 0; };
+    Peaks peaks(double cx, double cy, double radius) const;
+    // Zeroes all of it outside the circle.
+    void clear_outside(double cx, double cy, double radius);
 private:
     std::vector<float> activity_;
     std::vector<std::vector<std::uint8_t>> prev_;   // the last frames, a ring by count_

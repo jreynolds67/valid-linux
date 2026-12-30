@@ -1,13 +1,18 @@
 // Timecode (valid/timecode.hpp): the labels of ST 12-1, how the count follows
 // the clock, and what leaves GeneratorOutput with each picture (mock card).
+#include "valid/decklink/capture.hpp"
 #include "valid/decklink/mock.hpp"
 #include "valid/decklink/playout.hpp"
+#include "valid/gen/loopback.hpp"
+#include "valid/utc.hpp"
 #include "valid/timecode.hpp"
 
 #include <chrono>
 #include <cstdio>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <stdexcept>
@@ -232,9 +237,145 @@ static void output(const char* format) {
     CHECK(out.stats().reopens == 0);
 }
 
+// The burned-in one is never where the reader measures, and only moved if it was.
+static void places() {
+    for (const auto& [W, H] : {std::pair{1280, 720}, std::pair{1920, 1080}}) {
+        const auto l = gen::timecode_limits(W, H);
+        long long bad = 0, moved = 0, total = 0;
+        for (int w : {W / 6 / 6 * 6, 11 * H / 12 / 6 * 6})
+            for (int h : {H / 24 / 2 * 2, H * 13 / 100 / 2 * 2})
+                for (int x = 0; x < W; x += 10)
+                    for (int y = 0; y < H; y += 10) {
+                        const auto p = gen::timecode_place(l, x, y, w, h);
+                        const auto clear = [&](int px, int py) {
+                            const double dx = std::clamp(l.cx, double(px), double(px + w)) - l.cx;
+                            const double dy = std::clamp(l.cy, double(py), double(py + h)) - l.cy;
+                            return std::hypot(dx, dy) >= 1.8 * 1.05 * 0.1896 * H && px >= l.x0 && py >= l.y0 && px + w <= l.x1 &&
+                                   py + h <= l.y1 && (px >= l.qx1 || py >= l.qy1 || py + h <= l.qy0);
+                        };
+                        ++total;
+                        bad += !clear(p.x, p.y) || p.x % 6 || p.y % 2;
+                        if (clear(x / 6 * 6, y / 2 * 2)) moved += std::abs(p.x - x) > 8 || std::abs(p.y - y) > 8;
+                    }
+        std::printf("  %dx%d: %lld places, %lld not clear, %lld moved for nothing\n", W, H, total, bad, moved);
+        CHECK(bad == 0);
+        CHECK(moved < total / 50);   // the generator keeps 1 % more from the clock than is asked here
+    }
+}
+
+static std::string font() {
+    for (const char* f : {"/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf",
+                          "C:/Windows/Fonts/arial.ttf"})
+        if (std::filesystem::exists(f)) return f;
+    return {};
+}
+
+// Reads the digits back from the pictures of `src`, by the generator's own.
+static void read_back(source::Source& src, const gen::GeneratorConfig& g, const char* what) {
+    const gen::Generator gg(g);
+    const auto* b = gg.timecode_burn();
+    CHECK(b && b->cells().size() == 8);
+    if (!b) return;
+    const auto luma = [](std::uint16_t y) { return std::clamp((double(y) - 64) * 255 / 876, 0.0, 255.0); };
+    int frames = 0, unread = 0, steps = 0;
+    double worst = 0, last = -1;
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (frames < 150 && std::chrono::steady_clock::now() < end) {
+        const auto u = src.next();
+        if (u.kind == source::Unit::Kind::End) break;
+        if (u.kind != source::Unit::Kind::Frame) continue;
+        const double now = double(utc::system_ns() / 1000 % (86400LL * 1000000)) / 1e6;
+        ++frames;
+        int d[8];
+        bool ok = true;
+        for (std::size_t c = 0; c < 8; ++c) {
+            const auto& cell = b->cells()[c];
+            double least = 1e9;
+            for (int i = 0; i < 10; ++i) {
+                const auto& f = b->face(c, i);
+                double sum = 0;
+                for (int y = 0; y < f.height; ++y)
+                    for (int x = 0; x < f.width; ++x)
+                        sum += std::abs(luma(f.Y(x, y)) - u.frame.data[std::size_t(b->y() + y) * std::size_t(u.frame.stride) + std::size_t(cell.x + x)]);
+                sum /= double(f.width) * f.height;
+                if (sum < least) least = sum, d[c] = i;
+            }
+            ok = ok && least < 1.0;
+        }
+        unread += !ok;
+        if (!ok) continue;
+        const double says = d[0] * 36000 + d[1] * 3600 + d[2] * 600 + d[3] * 60 + d[4] * 10 + d[5] + (d[6] * 10 + d[7]) / 30.0;
+        const double utc_day = std::fmod(says - double(timecode::local_offset_s(utc::system_ns())) + 2 * 86400, 86400);
+        const double off = std::abs(utc_day - now);
+        worst = std::max(worst, std::min(off, 86400 - off));
+        steps += last >= 0 && says != last;
+        last = says;
+    }
+    std::printf("  %s: %d pictures, %d not read, %d numbers, at most %.3f s from now\n", what, frames, unread, steps, worst);
+    CHECK(frames == 150 && unread == 0);
+    CHECK(steps >= 70 && steps <= 80);   // two pictures a number, but where the clock is taken again
+    CHECK(worst < 1.5);                  // the pictures wait in the card before they leave
+}
+
+static void burned_in() {
+    const std::string f = font();
+    if (f.empty()) { std::printf("  no font: burned-in timecode not tried\n"); return; }
+    gen::GeneratorConfig g;
+    g.format = gen::find_format("720p59.94");
+    g.font_path = f;
+    gen::TextLine t;
+    t.timecode = true;
+    t.x = 0.5;
+    t.y = 0.5;   // on the clock: moved
+    t.size = 0.08;
+    g.text = {t};
+    {
+        // Without a background nothing round the letters changes; with one it is black.
+        const gen::Generator outlined(g);
+        t.background = true;
+        g.text = {t};
+        const gen::Generator boxed(g);
+        const auto* b = boxed.timecode_burn();
+        CHECK(b && outlined.timecode_burn());
+        g.text = {};
+        g.default_idents = false;
+        const gen::Generator none(g);
+        CHECK(!none.timecode_burn());
+        if (b) {
+            const int x = b->x() + 1, y = b->y() + b->height() - 1;
+            CHECK(outlined.base().Y(x, y) == none.base().Y(x, y) && boxed.base().Y(x, y) == 64);
+        }
+        // The banner that says offsets are set is never covered.
+        t.x = 0.1;
+        t.y = 0;
+        g.text = {t};
+        g.audio.global_offset_ms = 5;
+        const gen::Generator offs(g);
+        CHECK(offs.timecode_burn() && offs.timecode_burn()->y() >= int(0.0392 * 720));
+        g.audio.global_offset_ms = 0;
+    }
+    {
+        gen::LoopbackSource src(g, {});
+        read_back(src, g, "loopback");
+    }
+    decklink::MockOptions mo;
+    auto card = std::make_shared<decklink::MockCard>(mo);
+    decklink::PlayoutOptions po;
+    po.card = card;
+    decklink::GeneratorOutput out(g, po);
+    decklink::CaptureOptions co;
+    co.card = card;
+    co.mode = g.format.name;
+    decklink::DeckLinkSource in(co);
+    read_back(in, g, "card");
+    CHECK(!out.settings().timecode && card->timecodes().empty());   // only in the picture
+}
+
 int main() {
     labels();
     count();
+    places();
+    burned_in();
     std::thread other([] { output("1080i59.94"); });
     output("720p59.94");
     other.join();

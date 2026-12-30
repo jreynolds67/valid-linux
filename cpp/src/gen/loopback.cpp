@@ -52,6 +52,9 @@ struct LoopbackSource::Engine {
     int cw = 0, ch = 0;
     std::vector<std::uint8_t> base_c;
     std::shared_ptr<const std::vector<Patch>> phases_c;
+    // The burned-in timecode's digits, [cell][digit]: luma, then 4:2:0 Cb and Cr.
+    struct Face { std::vector<std::uint8_t> luma, chroma; };
+    std::vector<std::vector<Face>> burn;
 };
 
 namespace {
@@ -120,6 +123,18 @@ std::shared_ptr<LoopbackSource::Engine> LoopbackSource::build(const GeneratorCon
     e->cw = W / 2;
     e->ch = (H + 1) / 2;
     chroma420(g.base(), 0, e->cw, 0, e->ch, e->base_c);
+    if (const auto* b = g.timecode_burn()) {
+        e->burn.resize(b->cells().size());
+        for (std::size_t c = 0; c < e->burn.size(); ++c)
+            for (int i = 0; i < 10; ++i) {
+                const Frame& f = b->face(c, i);
+                Engine::Face o;
+                o.luma.resize(f.y.size());
+                std::transform(f.y.begin(), f.y.end(), o.luma.begin(), full8);
+                chroma420(f, 0, f.width / 2, 0, f.height / 2, o.chroma);
+                e->burn[c].push_back(std::move(o));
+            }
+    }
     if (prev && same_patches(*prev, *e)) {
         e->phases = prev->phases;
         e->phases_c = prev->phases_c;
@@ -194,6 +209,7 @@ LoopbackSource::LoopbackSource(const GeneratorConfig& cfg, LoopbackOptions opt)
     fmt_.fps_num = f.fps_num;
     fmt_.fps_den = f.fps_den;
     fmt_.progressive = true;
+    timecode_ = timecode::Counter(f.fps_num, f.fps_den);
     fmt_.sample_rate = cfg.audio.sample_rate;
     fmt_.audio_channels = kChannels;
     format_name_ = f.name;
@@ -475,6 +491,27 @@ void LoopbackSource::paint(int phase) {
     }
 }
 
+void LoopbackSource::draw_burn(const TimecodeBurn& b) {
+    const std::int64_t at = utc_frame0_ + std::llround(static_cast<long double>(k_) * 1e9L * fmt_.fps_den / fmt_.fps_num);
+    if (k_ >= local_offset_until_) {   // once a second
+        local_offset_s_ = timecode::local_offset_s(at);
+        local_offset_until_ = k_ + 60;
+    }
+    timecode_.set_jam(timecode::process_jam());
+    const auto t = timecode_.at(k_, at, local_offset_s_);
+    const int cw = active_->cw;
+    const std::size_t plane = std::size_t(cw) * active_->ch;
+    for (std::size_t c = 0; c < b.cells().size(); ++c) {
+        const auto& cell = b.cells()[c];
+        const auto& face = active_->burn[c][std::size_t(TimecodeBurn::digit_of(t, c))];
+        put_box(frame_.data(), fmt_.width, {cell.x, cell.x + cell.width, b.y(), b.y() + b.height()}, face.luma.data());
+        if (!want_color()) continue;
+        const Box cb{cell.x / 2, (cell.x + cell.width) / 2, b.y() / 2, (b.y() + b.height()) / 2};
+        put_box(chroma_.data(), cw, cb, face.chroma.data());
+        put_box(chroma_.data() + plane, cw, cb, face.chroma.data() + face.chroma.size() / 2);
+    }
+}
+
 source::Unit LoopbackSource::next() {
     source::Unit u;
     if (stopped()) { u.text = "stopped"; return u; }
@@ -565,6 +602,7 @@ source::Unit LoopbackSource::next() {
         restore_box(frame_.data(), active_->base.data(), fmt_.width, qr_box_);
     }
     qr_shown_ = active_->gen.config().show_qr;
+    if (const auto* b = active_->gen.timecode_burn()) draw_burn(*b);
     ++k_;
     audio_pending_ = true;
     u.kind = source::Unit::Kind::Frame;

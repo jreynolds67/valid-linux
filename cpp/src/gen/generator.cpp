@@ -4,11 +4,11 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <optional>
 #include <stdexcept>
 
 namespace valid::gen {
 
-namespace {
 // A black outline for burned-in text: the glyph alpha dilated by a disc of
 // radius px, on a canvas padded by the radius (kept even for 4:2:2). Drawn
 // under the text it was made from.
@@ -37,6 +37,7 @@ int outline_px(double size, int height) {
     return std::max(2, int(std::lround(size * height * 3.0 / 97.0)));
 }
 
+namespace {
 std::string fmt_ms(double v) {
     char b[32];
     std::snprintf(b, sizeof b, "%+.1f", v);
@@ -244,11 +245,16 @@ Generator::Generator(const GeneratorConfig& cfg)
         warnings_.push_back("BLITS uses the 13.4 s EBU loop, which drifts against the clock "
                             "ring's 12 s BLITS map");
 
-    std::vector<TextLine> lines = cfg_.text;
+    std::vector<TextLine> lines;
+    std::optional<TextLine> timecode;
+    for (const auto& l : cfg_.text) {
+        if (!l.timecode) lines.push_back(l);
+        else if (!timecode) timecode = l;
+    }
     if (!cfg_.font_path.empty()) {
         TextRenderer tr(cfg_.font_path);
         font_family_ = tr.family();
-        if (lines.empty() && cfg_.default_idents) {
+        if (cfg_.text.empty() && cfg_.default_idents) {
             lines = default_ident_lines(cfg_, offsets_active());
         } else if (offsets_active()) {
             // Operator text must never hide that the signal carries
@@ -297,7 +303,13 @@ Generator::Generator(const GeneratorConfig& cfg)
             for (const auto& part : label.parts) composite(base_, outline_of(part, label.outline));
             for (const auto& part : label.parts) composite(base_, part);
         }
-    } else if (!lines.empty()) {
+        if (timecode) {
+            TimecodeBurn burn(tr, *timecode, f, timecode_limits(cfg_));
+            burn.draw_on(base_);
+            if (burn.fits()) burn_ = std::move(burn);
+            else warnings_.push_back("the timecode is wider than the picture and is not drawn");
+        }
+    } else if (!cfg_.text.empty()) {
         throw std::invalid_argument("text lines given but no font (--font)");
     }
     // Last, so nothing burned in covers it.
@@ -402,13 +414,21 @@ void Generator::audio_s32(int64_t first, int64_t count, int32_t* out) {
     audio_.render_s32(first, count, epoch_sample_, out);
 }
 
-bool Generator::offsets_active() const {
-    if (cfg_.audio.global_offset_ms != 0.0) return true;
-    for (double v : cfg_.audio.channel_offset_ms)
-        if (v != 0.0) return true;
-    for (double v : cfg_.audio.carrier_shift_samples)
-        if (v != 0.0) return true;
-    return false;
+static bool any_offset(const AudioConfig& a) {
+    const auto set = [](double v) { return v != 0.0; };
+    return set(a.global_offset_ms) || std::any_of(a.channel_offset_ms.begin(), a.channel_offset_ms.end(), set) ||
+           std::any_of(a.carrier_shift_samples.begin(), a.carrier_shift_samples.end(), set);
+}
+
+bool Generator::offsets_active() const { return any_offset(cfg_.audio); }
+
+TimecodeLimits timecode_limits(const GeneratorConfig& cfg) {
+    auto lim = timecode_limits(cfg.format.width, cfg.format.height);
+    if (any_offset(cfg.audio)) {
+        const auto last = offsets_banner_lines(cfg).back();
+        lim.y0 = int(std::ceil((last.y + 1.2 * last.size) * cfg.format.height / 2)) * 2;
+    }
+    return lim;
 }
 
 }  // namespace valid::gen

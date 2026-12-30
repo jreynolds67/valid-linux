@@ -41,9 +41,23 @@ struct Line {
     std::string color = "#FFFFFF";  // #RRGGBB
 };
 
+// The time of day in the picture. In narrower limits than a line, tested with
+// the reader: moving digits that are very small or very large can hide the clock.
+inline constexpr double kMinTimecodeSize = 0.04, kMaxTimecodeSize = 0.12;
+struct TimecodeLine {
+    bool show = false;
+    bool background = true;     // on a black box; without one only outlined
+    double x = 0.36, y = 0.86;  // the box's top left corner; the generator keeps it clear of the clock and QR code
+    double size = 0.07;
+    // Mid-grey: the frame number changes 30 times a second, and in white it is by
+    // far the strongest movement in the picture a reader has to find the clock in.
+    std::string color = "#808080";
+};
+
 struct Text {
     std::string font;  // file name in the fonts directory; empty: no text drawn
     std::vector<Line> lines;
+    TimecodeLine timecode;
 };
 
 // Audio offsets keyed into the generator for testing (spec 15.3): every

@@ -106,6 +106,7 @@ private:
     void worker();
     bool stopped() const { return (opt_.stop && opt_.stop->load()) || interrupted(); }
     void paint(int phase);
+    void draw_burn(const TimecodeBurn& b);
 
     LoopbackOptions opt_;
     profile::InputFormat fmt_;
@@ -129,6 +130,9 @@ private:
     std::array<std::uint8_t, 2> utc_status_{0x00, 0x80};
     double synced_checked_ = -1e9;
     bool qr_shown_ = false;
+    timecode::Counter timecode_{60000, 1001};   // the burned-in one
+    std::int64_t local_offset_s_ = 0;
+    long long local_offset_until_ = 0;          // k_ of the next look at it
     Box qr_box_;
 
     // Shared with the setters and the worker.

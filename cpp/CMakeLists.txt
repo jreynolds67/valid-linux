@@ -116,6 +116,7 @@ add_library(valid_gen
   src/gen/background.cpp
   src/gen/clock.cpp
   src/gen/text.cpp
+  src/gen/timecode_burn.cpp
   src/gen/generator.cpp
   src/gen/file_output.cpp
   src/gen/cli.cpp
@@ -285,7 +286,7 @@ add_test(NAME logfile COMMAND test_logfile)
 add_executable(test_live_robust tests/test_live_robust.cpp)
 target_link_libraries(test_live_robust PRIVATE valid_core valid_gen)
 # One test per case, so they can run side by side.
-foreach(case odd_channels lost_picture dropout_recovery tone_switch voice_idents stream_stops noisy_picture noisy_audio damaged_picture old_rows)
+foreach(case odd_channels lost_picture dropout_recovery tone_switch voice_idents stream_stops noisy_picture noisy_audio damaged_picture old_rows digits_in_picture)
   add_test(NAME live_robust_${case} COMMAND test_live_robust "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles" ${case})
 endforeach()
 
