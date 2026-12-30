@@ -219,6 +219,7 @@ static Read read(const std::string& dir, bool network, net::SimOptions o = {}, d
     live::Config cfg;
     cfg.format = src->format();
     cfg.profile = profile::load(dir + "/valid8_720p5994.json");
+    cfg.audio_tolerance_s = 0.5 / 48000;   // as the service reads a network input
     live::Analyzer an(cfg);
     Read out;
     for (;;) {

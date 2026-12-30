@@ -1083,6 +1083,9 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         lc.analysis_interval_s = cfg.analysis_interval_s;
         lc.video_window_cycles = cfg.video_window_cycles;
         lc.background_estimates = is_live(l.src_class);
+        // The network receiver places sound by its RTP numbers, to the sample.
+        const std::optional<double> half_a_sample = l.src_class == "st2110" ? std::optional(0.5 / 48000) : std::nullopt;
+        if (half_a_sample) lc.audio_tolerance_s = *half_a_sample;
         // Several inputs: a small fixed set each, together half the machine's
         // threads for the passes and one more each for the tone estimates.
         // With a full set each (8 + 3) their bursts filled every core of the
@@ -1101,6 +1104,7 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
             gc.distance_m = cfg.glass_distance_m;
             gc.shutter_fraction = cfg.glass_shutter_fraction;
             gc.roi = cfg.glass_roi;
+            if (half_a_sample) gc.audio_tolerance_s = *half_a_sample;
             gc.filter_window = std::min(cfg.filter_window, 3);  // Glass sessions are short: 3 cycles = 12 s
             glass_reader = std::make_unique<glass::Analyzer>(gc);
         }
