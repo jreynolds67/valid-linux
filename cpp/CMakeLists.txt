@@ -192,9 +192,9 @@ if(VALID_DECKLINK)
 endif()
 
 # ST 2110 on a plain network card: the receiver, and a simulated input.
-add_library(valid_net src/net/receiver.cpp src/net/sim_port.cpp)
+add_library(valid_net src/net/receiver.cpp src/net/sim_port.cpp src/net/sim_output.cpp)
 target_include_directories(valid_net PUBLIC include)
-target_link_libraries(valid_net PUBLIC valid_transport valid_st2110)
+target_link_libraries(valid_net PUBLIC valid_playout valid_transport valid_st2110)
 
 target_link_libraries(valid_core PUBLIC Threads::Threads valid_net valid_gen valid_decklink valid_transport valid_st2110 valid_qr valid_utc)
 if(WIN32)
@@ -393,10 +393,18 @@ foreach(case clean faults stamps)
   add_test(NAME net_receiver_${case} COMMAND test_net_receiver "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles" ${case})
 endforeach()
 
+add_executable(test_sim_output tests/test_sim_output.cpp)
+target_link_libraries(test_sim_output PRIVATE valid_core)
+foreach(case picture readings timing)
+  add_test(NAME sim_output_${case} COMMAND test_sim_output "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles" ${case})
+endforeach()
+set_tests_properties(sim_output_timing PROPERTIES RUN_SERIAL TRUE)   # against the clock
+
 add_executable(test_net_service tests/test_net_service.cpp)
 target_link_libraries(test_net_service PRIVATE valid_core)
 add_test(NAME net_service COMMAND test_net_service "${CMAKE_CURRENT_SOURCE_DIR}/..")
-set_tests_properties(net_service PROPERTIES RUN_SERIAL TRUE)   # its generators run in real time
+add_test(NAME net_service_output COMMAND test_net_service "${CMAKE_CURRENT_SOURCE_DIR}/.." output)
+set_tests_properties(net_service net_service_output PROPERTIES RUN_SERIAL TRUE)   # its generators run in real time
 
 add_executable(test_missing_sound tests/test_missing_sound.cpp)
 target_link_libraries(test_missing_sound PRIVATE valid_core valid_decklink)

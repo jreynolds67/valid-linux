@@ -113,8 +113,9 @@ struct InputConfig {
     // stay with the source; the analyzer never sees them.
     gen::GeneratorConfig generator;
     long long generator_max_frames = 0;  // 0: until stopped
-    // type "st2110": a plain network card (valid/net). Only device "sim" so
-    // far: a simulated input, sent by a generator with the settings above.
+    // type "st2110": a plain network card (valid/net). So far simulated only.
+    // Device "sim": sent by a generator of its own, with the settings above;
+    // "sim-output": what the simulated output sends (output_type "st2110").
     std::string net_device = "sim";
     int net_channels = 16;
     // type "decklink": live capture (spec 5.2).
@@ -152,8 +153,10 @@ struct Config {
     // picture timing against it.
     std::vector<InputConfig> inputs;
 
-    // Top-level "output": the generator played out of a DeckLink (15.3).
+    // Top-level "output": the generator played out of a DeckLink (15.3), or
+    // sent on a simulated network (type "st2110", device "sim").
     bool output_enabled = false;
+    std::string output_type = "decklink";
     std::string output_device = "0";
     int output_preroll_frames = 60;
     decklink::SendMode output_send = decklink::SendMode::Auto;

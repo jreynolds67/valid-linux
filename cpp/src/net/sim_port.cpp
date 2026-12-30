@@ -1,5 +1,7 @@
 #include "valid/net/sim_port.hpp"
 
+#include "valid/net/sim_output.hpp"
+
 #include "valid/utc.hpp"
 
 #include <algorithm>
@@ -26,11 +28,8 @@ bool SimPort::feed(Receiver& r) {
     if (start_ < 0) {
         start_ = opt_.start_tai_s * kRate;
         if (opt_.realtime) {
-            // The next moment at which a sample, a picture and a whole 90 kHz
-            // tick fall together on the PTP grid: six a second.
-            const std::int64_t every = f.fps_den == 1001 ? 8008 : 8000;
             const std::int64_t now = tai_now_ns();
-            start_ = ((now / 1000000000 * kRate + now % 1000000000 * kRate / 1000000000) / every + 1) * every;
+            start_ = next_grid_start(now, f.fps_den);
             std::this_thread::sleep_for(std::chrono::nanoseconds(start_ * 62500 / 3 - now));
         }
     }
