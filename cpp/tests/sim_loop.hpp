@@ -20,6 +20,25 @@ inline valid::profile::InputFormat input_format(const valid::gen::VideoFormat& v
     return f;
 }
 
+// Passes everything on: for a sender that does one thing otherwise.
+class Through : public valid::playout::Output {
+public:
+    explicit Through(std::unique_ptr<valid::playout::Output> to) : to_(std::move(to)) {}
+    void enable(const valid::playout::Mode& m, int ch) override { to_->enable(m, ch); }
+    void schedule_frame(const std::uint8_t* p, long rb, std::int64_t k, const valid::timecode::Timecode* tc) override { to_->schedule_frame(p, rb, k, tc); }
+    void schedule_audio(const std::int32_t* s, long n, std::int64_t at) override { to_->schedule_audio(s, n, at); }
+    bool send_timecode(bool on) override { return to_->send_timecode(on); }
+    void start(std::int64_t k) override { to_->start(k); }
+    void stop() override { to_->stop(); }
+    std::uint32_t buffered_frames() override { return to_->buffered_frames(); }
+    int min_preroll() const override { return to_->min_preroll(); }
+    std::optional<double> stream_time_s() override { return to_->stream_time_s(); }
+    void on_completion(valid::playout::CompletionFn cb) override { to_->on_completion(std::move(cb)); }
+
+protected:
+    std::unique_ptr<valid::playout::Output> to_;
+};
+
 struct LoopOptions {
     bool realtime = true;
     int channels = 16;                     // of the input

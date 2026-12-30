@@ -189,25 +189,15 @@ static bool until(const std::function<bool()>& f, double s) {
 constexpr double kOnAirS = 20;
 
 // A sender that will not send timecode the first time it is asked to.
-class Refusing final : public playout::Output {
+class Refusing final : public Through {
 public:
-    Refusing(std::unique_ptr<playout::Output> to, std::shared_ptr<std::atomic<int>> refuse) : to_(std::move(to)), refuse_(std::move(refuse)) {}
-    void enable(const playout::Mode& m, int ch) override { to_->enable(m, ch); }
-    void schedule_frame(const std::uint8_t* p, long rb, std::int64_t k, const timecode::Timecode* tc) override { to_->schedule_frame(p, rb, k, tc); }
-    void schedule_audio(const std::int32_t* s, long n, std::int64_t at) override { to_->schedule_audio(s, n, at); }
+    Refusing(std::unique_ptr<playout::Output> to, std::shared_ptr<std::atomic<int>> refuse) : Through(std::move(to)), refuse_(std::move(refuse)) {}
     bool send_timecode(bool on) override {
         if (on && refuse_->load() > 0) { --*refuse_; return false; }
         return to_->send_timecode(on);
     }
-    void start(std::int64_t k) override { to_->start(k); }
-    void stop() override { to_->stop(); }
-    std::uint32_t buffered_frames() override { return to_->buffered_frames(); }
-    int min_preroll() const override { return to_->min_preroll(); }
-    std::optional<double> stream_time_s() override { return to_->stream_time_s(); }
-    void on_completion(playout::CompletionFn cb) override { to_->on_completion(std::move(cb)); }
 
 private:
-    std::unique_ptr<playout::Output> to_;
     std::shared_ptr<std::atomic<int>> refuse_;
 };
 

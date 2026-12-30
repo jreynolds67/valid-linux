@@ -387,6 +387,13 @@ add_test(NAME source_switch COMMAND test_source_switch "${CMAKE_CURRENT_SOURCE_D
 # Latency and Content need generators that run in real time.
 set_tests_properties(source_switch PROPERTIES RUN_SERIAL TRUE)
 
+add_executable(test_playout tests/test_playout.cpp)
+target_link_libraries(test_playout PRIVATE valid_core)
+foreach(case pictures readings realtime)
+  add_test(NAME playout_${case} COMMAND test_playout "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles" ${case})
+endforeach()
+set_tests_properties(playout_realtime PROPERTIES RUN_SERIAL TRUE)
+
 add_executable(test_net_receiver tests/test_net_receiver.cpp)
 target_link_libraries(test_net_receiver PRIVATE valid_core)
 foreach(case clean faults stamps formats service)
