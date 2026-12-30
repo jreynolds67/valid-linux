@@ -161,10 +161,12 @@ static void timing() {
         CHECK(std::abs(grid.offset_us) < 12 && n.lost == 0 && n.jumps == 0);
         CHECK(st.qr_time_ptp && st.error.empty() && st.reopens == 0);
         // Picture 0 left at a common moment of picture and sample on the grid.
-        const auto tai = st.qr_utc_frame0_ns + 37000000000LL;
-        const long double off = std::fmod(static_cast<long double>(tai), 1001.0L * 1e9L / 6000.0L);
-        const double us = static_cast<double>(std::min(off, 1001.0L * 1e9L / 6000.0L - off)) / 1000;
-        std::printf("picture 0's time is %.2f us from the grid\n", us);
+        // One every 8008 samples, 500500000 / 3 ns. In whole numbers: a double,
+        // which long double is on Windows, holds today's time to 256 ns only.
+        const std::int64_t tai = st.qr_utc_frame0_ns + 37000000000LL;
+        const std::int64_t thirds = tai * 3 % 500500000;
+        const double us = static_cast<double>(std::min<std::int64_t>(thirds, 500500000 - thirds)) / 3000;
+        std::printf("picture 0's time is %.4f us from the grid\n", us);
         CHECK(us < 0.01);
         // Each picture carries the time of day of its own moment.
         const auto tcs = l.wire->timecodes();
