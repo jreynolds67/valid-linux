@@ -188,7 +188,12 @@ if(VALID_DECKLINK)
   endif()
 endif()
 
-target_link_libraries(valid_core PUBLIC Threads::Threads valid_gen valid_decklink valid_transport valid_st2110 valid_qr valid_utc)
+# ST 2110 on a plain network card: the receiver, and a simulated input.
+add_library(valid_net src/net/receiver.cpp src/net/sim_port.cpp)
+target_include_directories(valid_net PUBLIC include)
+target_link_libraries(valid_net PUBLIC valid_transport valid_st2110)
+
+target_link_libraries(valid_core PUBLIC Threads::Threads valid_net valid_gen valid_decklink valid_transport valid_st2110 valid_qr valid_utc)
 if(WIN32)
   target_link_libraries(valid_core PUBLIC ws2_32)
 endif()
@@ -383,6 +388,12 @@ target_link_libraries(test_source_switch PRIVATE valid_core valid_decklink)
 add_test(NAME source_switch COMMAND test_source_switch "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles")
 # Latency and Content need generators that run in real time.
 set_tests_properties(source_switch PROPERTIES RUN_SERIAL TRUE)
+
+add_executable(test_net_receiver tests/test_net_receiver.cpp)
+target_link_libraries(test_net_receiver PRIVATE valid_core)
+foreach(case clean faults stamps)
+  add_test(NAME net_receiver_${case} COMMAND test_net_receiver "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles" ${case})
+endforeach()
 
 add_executable(test_missing_sound tests/test_missing_sound.cpp)
 target_link_libraries(test_missing_sound PRIVATE valid_core valid_decklink)
