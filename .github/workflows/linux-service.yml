@@ -1,0 +1,28 @@
+# VALID as a service on Ubuntu 24.04: installed, crashed, stopped, updated and
+# removed on a machine with systemd (deploy/linux/test_install.sh).
+name: linux-service
+
+on:
+  pull_request:
+    paths: ["deploy/linux/**", "cpp/app/main.cpp", ".github/workflows/linux-service.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-service-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  service:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          cmake -S cpp -B build/cpp -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/cpp --target valid -j 4
+      - name: Install, crash, stop, update, remove
+        run: sudo deploy/linux/test_install.sh

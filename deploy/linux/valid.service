@@ -1,0 +1,32 @@
+# VALID at boot, and again whenever it ends without being asked to.
+# Installed by install.sh. To change a setting on one machine, use
+# `sudo systemctl edit valid`: install.sh replaces this file, not that.
+[Unit]
+Description=VALID lip-sync analyzer
+# Not network-online.target: that can wait minutes for a port without a link,
+# and VALID opens its page at once and tries the time server, the
+# registry and the inputs again by itself.
+After=network.target
+# Never give up, however often it has failed.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=valid
+Group=valid
+WorkingDirectory=/opt/valid
+ExecStart=/opt/valid/valid run --config /opt/valid/config/valid.json
+# Also after exit code 0: only `systemctl stop` is meant to stop it.
+Restart=always
+RestartSec=5
+# The web page on port 80 without running as root. What the network card
+# needs (memory, access to the card) is added once it has been tried.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+# The readings go to log.file in the configuration. The journal gets the
+# starts, the ends and the error messages.
+StandardOutput=null
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
