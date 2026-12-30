@@ -2,7 +2,7 @@
 //
 // SimOutput sends what playout::GeneratorOutput hands it as a sender locked to
 // PTP would: picture k and sample S(k) on one PTP grid, sound in 0.125 ms
-// packets. SimWire carries it to any number of WirePorts, each an input
+// packets. Of an interlaced frame each field leaves at its own moment. SimWire carries it to any number of WirePorts, each an input
 // (NetSource) of its own. No card's faults are copied.
 #pragma once
 
@@ -33,6 +33,7 @@ public:
         bool picture = false;
         std::uint16_t seq = 0;                      // sound only
         std::uint32_t rtp = 0;
+        int field = -1;                             // picture: as Picture::field; v210 is the whole frame
         std::int64_t arrival_tai_ns = 0;
         int width = 0, height = 0, channels = 0;
         std::shared_ptr<const std::vector<std::uint8_t>> v210;

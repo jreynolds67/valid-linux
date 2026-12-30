@@ -17,7 +17,9 @@
 //   - A source that changes its format is followed: the pictures say their size
 //     and their timestamps the rate. Pictures of another size are left out
 //     until kFormatStands in a row agree; then a discontinuity says the new
-//     format (Unit::format). Progressive formats only so far.
+//     format (Unit::format).
+//   - Interlaced: each field is a picture of its own with its own timestamp,
+//     half a frame apart, and the format counts fields (InputFormat::by_field).
 //
 // No reading is looked at here, and no sound is changed.
 #pragma once
@@ -48,6 +50,7 @@ struct Picture {
     std::uint32_t rtp = 0;               // 90 kHz
     std::int64_t first_tai_ns = 0;       // when its first packet came in (the card's clock)
     bool complete = true;                // no packet of it missing
+    int field = -1;                      // interlaced: 0 upper, 1 lower; `frame` is then a whole picture made of it
     video::Frame frame;
 };
 
@@ -92,7 +95,8 @@ private:
     void flush();
     void jump(const std::string& why, double t);
     double picture_time(std::int64_t ticks) const;
-    void follow(std::int64_t ticks, int width, int height);
+    void follow(std::int64_t ticks, const Picture& p);
+    bool fits(const Picture& p) const;
 
     profile::InputFormat fmt_;
     int ch_ = 0;
@@ -118,6 +122,7 @@ private:
     std::int64_t last_n_ = -1;
     std::deque<std::int64_t> stamps_;    // the last ones, all of pictures of this size:
     int width_ = 0, height_ = 0;
+    bool fields_ = false;
 };
 
 class Port {

@@ -319,8 +319,6 @@ Config load_config(const std::string& path) {
         else if (send == "timed") c.output_send = decklink::SendMode::Timed;
         else throw std::runtime_error(path + ": output.send must be \"auto\", \"scheduled\" or \"timed\"");
         c.output_generator = parse_generator(*o, base, path + ": output");
-        if (type == "st2110" && c.output_generator.format.interlaced)
-            throw std::runtime_error(path + ": output.format: the simulated ST 2110 output sends progressive formats only");
         if (c.output_enabled && c.inputs.front().type == "generator")
             throw std::runtime_error(path + ": \"output\" and the in-app loopback input are exclusive "
                                      "(use input.type \"st2110\" with device \"sim-output\" to loop the output back)");
@@ -525,8 +523,10 @@ std::unique_ptr<source::Source> open_source(const InputConfig& in, const std::at
         const auto& v = in.generator.format;
         f.width = v.width;
         f.height = v.height;
-        f.fps_num = v.fps_num;
+        f.fps_num = v.fps_num * v.fields();
         f.fps_den = v.fps_den;
+        f.progressive = !v.interlaced;
+        f.by_field = v.interlaced;
         f.audio_channels = in.net_channels;
         return std::make_unique<net::NetSource>(std::make_unique<net::WirePort>(net::shared_wire(), f, stop));
     }

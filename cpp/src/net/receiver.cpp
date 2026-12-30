@@ -43,11 +43,17 @@ std::optional<std::pair<int, int>> rate_of(const std::deque<std::int64_t>& stamp
     return std::nullopt;
 }
 
+// The grid is that of whole frames: of an interlaced format, twice as long.
+transport::Timer timer_for(const profile::InputFormat& f) {
+    const bool half = f.by_field && f.fps_num % 2 == 0;
+    return {f.width, f.height, half ? f.fps_num / 2 : f.fps_num, f.by_field && !half ? f.fps_den * 2 : f.fps_den};
+}
+
 }  // namespace
 
 Receiver::Receiver(const profile::InputFormat& fmt)
     : fmt_(fmt), ch_(fmt.audio_channels), rate_(static_cast<std::int64_t>(std::llround(fmt.sample_rate))),
-      timer_(fmt.width, fmt.height, fmt.fps_num, fmt.fps_den) {}
+      timer_(timer_for(fmt)) {}
 
 void Receiver::origin(std::int64_t tai_ns) {
     // A second early, so that what arrived just after it can lie before it.
@@ -62,9 +68,16 @@ double Receiver::picture_time(std::int64_t ticks) const {
     return static_cast<double>(ticks - *t0_s_ * transport::kRtpRate) / static_cast<double>(transport::kRtpRate);
 }
 
+bool Receiver::fits(const Picture& p) const {
+    return p.frame.width == fmt_.width && p.frame.height == fmt_.height && (p.field >= 0) == fmt_.by_field;
+}
+
 // Looks at the picture stamped `ticks`, before it is passed on.
-void Receiver::follow(std::int64_t ticks, int width, int height) {
-    if (width != width_ || height != height_) {
+void Receiver::follow(std::int64_t ticks, const Picture& p) {
+    const int width = p.frame.width, height = p.frame.height;
+    const bool fields = p.field >= 0;
+    if (width != width_ || height != height_ || fields != fields_) {
+        fields_ = fields;
         width_ = width;
         height_ = height;
         stamps_.clear();
@@ -75,15 +88,17 @@ void Receiver::follow(std::int64_t ticks, int width, int height) {
     const auto rate = rate_of(stamps_);
     if (!rate) return;
     const auto [num, den] = *rate;
-    if (width == fmt_.width && height == fmt_.height && static_cast<std::int64_t>(num) * fmt_.fps_den == static_cast<std::int64_t>(fmt_.fps_num) * den) return;
+    if (fits(p) && static_cast<std::int64_t>(num) * fmt_.fps_den == static_cast<std::int64_t>(fmt_.fps_num) * den) return;
     fmt_.width = width;
     fmt_.height = height;
+    fmt_.progressive = !fields;
+    fmt_.by_field = fields;
     fmt_.fps_num = num;
     fmt_.fps_den = den;
     flush();
     jump("input format changed to " + fmt_.video_key(), picture_time(ticks));
     out_.back().u.format = fmt_;
-    timer_ = transport::Timer(width, height, num, den);
+    timer_ = timer_for(fmt_);
     x0_.reset();
     last_n_ = -1;
 }
@@ -196,9 +211,9 @@ void Receiver::picture(const Picture& p) {
     origin(p.first_tai_ns);
     ++n_.pictures;
     const std::int64_t v = unwrap(p.rtp, p.first_tai_ns, transport::kRtpRate);
-    follow(v, p.frame.width, p.frame.height);
-    if (p.frame.width != fmt_.width || p.frame.height != fmt_.height) return;   // perhaps a new format: see follow()
-    timer_.on_frame(p.rtp, static_cast<double>(p.first_tai_ns) * 1e-9);
+    follow(v, p);
+    if (!fits(p)) return;   // perhaps a new format: see follow()
+    if (p.field <= 0) timer_.on_frame(p.rtp, static_cast<double>(p.first_tai_ns) * 1e-9);
     // Its packets are missing: the pictures around it are then two apart, and
     // the reader sees that for itself.
     if (!p.complete) { ++n_.incomplete; return; }

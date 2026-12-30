@@ -395,7 +395,7 @@ endforeach()
 
 add_executable(test_sim_output tests/test_sim_output.cpp)
 target_link_libraries(test_sim_output PRIVATE valid_core)
-foreach(case picture readings timing)
+foreach(case picture readings interlaced timing)
   add_test(NAME sim_output_${case} COMMAND test_sim_output "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles" ${case})
 endforeach()
 set_tests_properties(sim_output_timing PROPERTIES RUN_SERIAL TRUE)   # against the clock

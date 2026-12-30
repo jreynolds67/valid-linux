@@ -82,7 +82,6 @@ SimOutput::SimOutput(std::shared_ptr<SimWire> wire, SimSendOptions opt) : wire_(
 SimOutput::~SimOutput() { stop(); }
 
 void SimOutput::enable(const playout::Mode& mode, int audio_channels) {
-    if (!mode.progressive) throw playout::OutputError("the simulated ST 2110 output sends progressive formats only");
     if (audio_channels < 1 || audio_channels > 64) throw playout::OutputError("the simulated ST 2110 output sends 1-64 channels");
     mode_ = mode;
     ch_ = audio_channels;
@@ -228,7 +227,23 @@ void SimOutput::run() {
         p.v210 = pic->v210;
         if (pic->tc) wire_->timecode(k, *pic->tc);
         leaving = {k, p.rtp};
+        if (mode_.progressive) {
+            wire_->send(std::move(p), !opt_.realtime, quit_);
+            continue;
+        }
+        p.field = 0;
+        auto lower = p;
         wire_->send(std::move(p), !opt_.realtime, quit_);
+        const std::int64_t half_ns = static_cast<std::int64_t>(mode_.fps_den) * 500000000 / mode_.fps_num;
+        if (opt_.realtime) {
+            std::unique_lock<std::mutex> lk(m_);
+            cv_.wait_for(lk, std::chrono::nanoseconds(at_ns + half_ns - tai_now_ns()), [&] { return quit_.load(); });
+            if (quit_) return;
+        }
+        lower.field = 1;
+        lower.rtp = static_cast<std::uint32_t>(start_ * 15 / 8 + (2 * n + 1) * mode_.fps_den * transport::kRtpRate / (2 * mode_.fps_num));
+        lower.arrival_tai_ns = opt_.realtime ? tai_now_ns() : now + half_ns;
+        wire_->send(std::move(lower), !opt_.realtime, quit_);
     }
 }
 
@@ -268,9 +283,10 @@ bool WirePort::feed(Receiver& r) {
     const auto w = static_cast<std::size_t>(i.width), h = static_cast<std::size_t>(i.height);
     const long rb = playout::v210_row_bytes(i.width);
     luma_.resize(w * h);
-    playout::unpack_luma8(i.v210->data(), rb, i.width, i.height, luma_.data());
+    playout::unpack_luma8(i.v210->data(), rb, i.width, i.height, luma_.data(), i.field);
     Picture p;
     p.rtp = i.rtp;
+    p.field = i.field;
     p.first_tai_ns = i.arrival_tai_ns;
     p.frame.data = luma_.data();
     p.frame.width = i.width;
@@ -279,7 +295,7 @@ bool WirePort::feed(Receiver& r) {
     if (color_) {
         cb_.resize(w / 2 * ((h + 1) / 2));
         cr_.resize(cb_.size());
-        playout::unpack_chroma420_8(i.v210->data(), rb, i.width, i.height, cb_.data(), cr_.data());
+        playout::unpack_chroma420_8(i.v210->data(), rb, i.width, i.height, cb_.data(), cr_.data(), i.field);
         p.frame.cb = cb_.data();
         p.frame.cr = cr_.data();
         p.frame.chroma_width = i.width / 2;
