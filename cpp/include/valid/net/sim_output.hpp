@@ -7,6 +7,7 @@
 #pragma once
 
 #include "valid/net/receiver.hpp"
+#include "valid/net/route.hpp"
 #include "valid/playout/output.hpp"
 
 #include <atomic>
@@ -38,6 +39,7 @@ public:
         int width = 0, height = 0, channels = 0;
         std::shared_ptr<const std::vector<std::uint8_t>> v210;
         std::vector<double> samples;                // interleaved
+        std::shared_ptr<const Address> to;          // null: the sender has no route
     };
     // One listener's queue. What it does not take in time is lost for it, as
     // on a network, unless the sender waits (SimSendOptions::realtime off).
@@ -67,7 +69,9 @@ struct SimSendOptions {
 
 class SimOutput final : public playout::Output {
 public:
-    explicit SimOutput(std::shared_ptr<SimWire> wire, SimSendOptions opt = {});
+    // `route`: where it sends, followed while it runs; a stream that has none
+    // is not sent, and the clock runs on. Null: sent without an address.
+    explicit SimOutput(std::shared_ptr<SimWire> wire, SimSendOptions opt = {}, std::shared_ptr<const Route> route = nullptr);
     ~SimOutput() override;
     void enable(const playout::Mode& mode, int audio_channels) override;
     // Both throw OutputError once the sender has run out of sound: the output
@@ -93,6 +97,7 @@ private:
 
     std::shared_ptr<SimWire> wire_;
     SimSendOptions opt_;
+    std::shared_ptr<const Route> route_;
     playout::Mode mode_;
     int ch_ = 0;
 
@@ -115,7 +120,9 @@ private:
 class WirePort final : public Port {
 public:
     // `fmt`: what is sent; its audio_channels are the channels taken.
-    WirePort(std::shared_ptr<SimWire> wire, profile::InputFormat fmt, const std::atomic<bool>* stop = nullptr);
+    // `route`: the streams it takes, followed while it runs. Null: all.
+    WirePort(std::shared_ptr<SimWire> wire, profile::InputFormat fmt, const std::atomic<bool>* stop = nullptr,
+             std::shared_ptr<const Route> route = nullptr);
     profile::InputFormat format() const override { return fmt_; }
     std::string describe() const override { return "simulated ST 2110 input from the generator output"; }
     bool feed(Receiver& r) override;
@@ -126,6 +133,9 @@ private:
     std::shared_ptr<SimWire::Tap> tap_;
     profile::InputFormat fmt_;
     const std::atomic<bool>* stop_;
+    std::shared_ptr<const Route> route_;
+    unsigned version_ = 0;
+    Route::Both taken_;
     bool color_ = false;
     std::vector<std::uint8_t> luma_, cb_, cr_;
     std::vector<double> samples_;

@@ -195,6 +195,38 @@ A real network card comes later.
 
 The output takes the same generator settings as the loopback input.
 
+### NMOS
+
+With an `"nmos"` object in the config (`config/valid.nmos.example.json`) VALID
+registers with the plant's NMOS registry (IS-04 v1.3 or v1.2), and a controller
+connects its inputs and moves its output (IS-05 v1.1 and v1.0). It does this for
+the output and for inputs on device `sim-output`, so far on the simulated network.
+
+| Setting | Default | What |
+|---|---|---|
+| `registry` | none | `"host:port"`, or a list of them, best first: the next is used when one fails. Can be changed in Settings › NMOS. |
+| `output_video`, `output_audio` | required with an `output` | Multicast address and port (`"233.252.0.1:5004"`) to send to until a controller gives another. |
+| `port` | 3212 | Port of the Node and Connection APIs. It must be open to the registry and controllers. |
+| `address` | found | This machine's address as others reach it. Left out: the one used towards the registry. |
+| `interface` | that of `address` | Network interface of the streams, by name or address. |
+| `host` | `0.0.0.0` | Address to listen on. The APIs have no password: whoever reaches the port can connect the inputs. |
+| `label` | `VALID` | Name shown in controllers. |
+| `state_file` | `nmos_state.json` | Ids and connections, so that a restart is the same device with the same connections. |
+
+An input that was never connected hears nothing. Connecting it to another source
+is a break like any other and clears its readings; the same connection made again
+disturbs nothing. When the registry refuses one resource, the others stay
+registered, what it refers to is checked in the registry and sent again if missing,
+and the reason is shown in Settings › NMOS (`log` in `/api/nmos` has the last 100
+exchanges).
+
+Not supported: finding the registry by DNS-SD, two paths (ST 2022-7), unicast,
+https and authorization, and a sender for the ancillary stream.
+
+Checked with AMWA's NMOS Testing Tool: IS-04-01 (v1.3) and IS-05-01 (v1.1, v1.0)
+without a failure; in IS-05-02 the two checks that send to a unicast address fail,
+because VALID refuses one.
+
 `"timecode": true` in `output`, or Generator › Picture › Send timecode on the
 page, gives every picture the time of day as SMPTE timecode, for the ancillary data
 (ST 2110-40; a real sender for it is still to come). The time is that of the QR
@@ -519,6 +551,7 @@ reload.
 | `GET /api/listen.stream?l=1&r=2` | Sound of two channels (`r` left out: one on both sides), or of all with `mix=all` |
 | `GET /api/controls`, `POST /api/controls/<id>` | The controls; the body is `{"value": …}` |
 | `GET`/`PUT`/`DELETE /api/clock` | Time servers: read, save, back to the config's |
+| `GET`/`PUT`/`DELETE /api/nmos` | NMOS: state and connections; `{"registry": "host:port"}` to use another registry; back to the config's |
 | `GET`/`PUT /api/labels` | Channel names |
 | `GET`/`PUT`/`DELETE /api/ui` | Default columns: read, save, back to the config's |
 | `GET`/`PUT /api/generator` | Generator state; the `PUT` saves the text |

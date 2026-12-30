@@ -36,8 +36,18 @@
 //              "preview": { "enabled": true, "fps": 30, "width": 1280, "quality": 70 },
 //              "controls": { "enabled": true } },
 //     "generator": { "enabled": true, "text_file": "generator_text.json",
-//                    "fonts_dir": "fonts" }
+//                    "fonts_dir": "fonts" },
+//     "nmos": { "enabled": true, "registry": "192.0.2.10:8080",
+//               "output_video": "233.252.0.1:5004", "output_audio": "233.252.0.2:5004" }
 //   }
+//
+// "nmos" registers the inputs on device "sim-output" and the output with an
+// NMOS registry (nmos/node.hpp). A controller then decides what they are
+// connected to: an input that never was connected hears nothing. "registry"
+// may be a list, best first; output_video and output_audio are the multicast
+// addresses the output sends to until a controller gives others. Also:
+// "port" (3212), "host", "address", "interface", "label", "state_file"
+// (nmos_state.json).
 //
 // "mode" AUTO (default) runs the VALID reader and the MatchBox Glass reader
 // (glass.hpp: a phone held in front of a camera) on the same input and
@@ -81,6 +91,8 @@
 #include "valid/playout/generator_output.hpp"
 #include "valid/genpanel.hpp"
 #include "valid/live.hpp"
+#include "valid/net/route.hpp"
+#include "valid/nmos/node.hpp"
 #include "valid/gen/generator.hpp"
 #include "valid/source.hpp"
 #include "valid/web.hpp"
@@ -112,6 +124,7 @@ struct InputConfig {
     // "sim-output": what the simulated output sends.
     std::string net_device = "sim";
     int net_channels = 16;
+    std::shared_ptr<net::Route> route;   // what NMOS connects it to; null: it hears all
 };
 
 // Inputs analysed at once (MatchBox manual 8.3.8: Video Timing between
@@ -131,6 +144,11 @@ struct Config {
     bool output_enabled = false;
     int output_preroll_frames = 60;
     gen::GeneratorConfig output_generator;
+    std::shared_ptr<net::Route> output_route;   // where NMOS lets it send; null: no addresses
+
+    // "nmos": with its senders and receivers filled in.
+    bool nmos_enabled = false;
+    nmos::Options nmos;
 
     std::string mode = "AUTO";  // "AUTO" | "VALID" | "GLASS"
     double glass_distance_m = 0, glass_shutter_fraction = 0.5;

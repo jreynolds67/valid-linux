@@ -58,6 +58,9 @@ struct ParseError : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+// Compact JSON; whole numbers without decimals.
+std::string dump(const Value& v);
+
 Value parse(std::string_view text);
 Value parse_file(const std::string& path);
 

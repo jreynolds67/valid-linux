@@ -39,6 +39,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 namespace fs = std::filesystem;
@@ -151,6 +152,74 @@ gen::GeneratorConfig parse_generator(const json::Value& in, const fs::path& base
         throw std::runtime_error(where + ": " + e.what());
     }
     return g;
+}
+
+// What a controller can connect: the inputs that listen to the network, and
+// the output. Each gets the route that its port will follow.
+void load_nmos(Config& c, const json::Value& n, const fs::path& base, const std::string& where) {
+    auto& o = c.nmos;
+    try {
+        const auto add = [&](const json::Value& v) {
+            if (!v.is_string()) throw std::runtime_error("registry must be an address or a list of addresses");
+            if (!v.as_string().empty()) o.registries.push_back(nmos::base_url(v.as_string()));
+        };
+        if (const auto* r = n.find("registry")) {
+            if (r->is_array()) for (const auto& v : r->as_array()) add(v);
+            else add(*r);
+        }
+        o.label = n.string("label").value_or(o.label);
+        o.host = n.string("host").value_or(o.host);
+        o.address = n.string("address").value_or("");
+        o.interface = n.string("interface").value_or("");
+        const double port = n.number("port").value_or(o.port);
+        if (!(port >= 0 && port <= 65535 && port == std::floor(port))) throw std::runtime_error("port must be 0-65535");
+        o.port = static_cast<int>(port);
+        o.state_file = resolve(base, n.string("state_file").value_or("nmos_state.json"));
+
+        for (auto& in : c.inputs) {
+            if (in.type != "st2110" || in.net_device == "sim") continue;   // "sim" is its own sender
+            in.route = std::make_shared<net::Route>();
+            const std::string name = "Input " + std::to_string(in.index + 1), key = "input" + std::to_string(in.index + 1);
+            for (const auto e : {net::Essence::Video, net::Essence::Audio}) {
+                nmos::ReceiverConfig r;
+                const bool video = e == net::Essence::Video;
+                r.key = key + (video ? "/video" : "/audio");
+                r.label = o.label + " " + name + (video ? " video" : " audio");
+                r.group = name;
+                r.essence = e;
+                r.route = in.route;
+                o.receivers.push_back(std::move(r));
+            }
+        }
+        if (c.output_enabled) {
+            c.output_route = std::make_shared<net::Route>();
+            const auto& f = c.output_generator.format;
+            for (const auto e : {net::Essence::Video, net::Essence::Audio}) {
+                nmos::SenderConfig s;
+                const bool video = e == net::Essence::Video;
+                const std::string setting = video ? "output_video" : "output_audio";
+                s.key = video ? "output/video" : "output/audio";
+                s.label = o.label + (video ? " Output video" : " Output audio");
+                s.group = "Output";
+                s.essence = e;
+                s.route = c.output_route;
+                std::tie(s.group_address, s.port) = nmos::multicast_address(n.string(setting).value_or(""), setting);
+                s.width = f.width;
+                s.height = f.height;
+                s.fps_num = f.fps_num;
+                s.fps_den = f.fps_den;
+                s.interlaced = f.interlaced;
+                s.channels = gen::kChannels;
+                o.senders.push_back(std::move(s));
+            }
+            if (o.senders[0].group_address == o.senders[1].group_address && o.senders[0].port == o.senders[1].port)
+                throw std::runtime_error("output_video and output_audio must be different addresses");
+        }
+        if (o.receivers.empty() && o.senders.empty())
+            throw std::runtime_error("there is nothing to connect: it needs an \"output\", or an input that listens to the network");
+    } catch (const std::exception& e) {
+        throw std::runtime_error(where + ": " + e.what());
+    }
 }
 
 }  // namespace
@@ -420,6 +489,11 @@ Config load_config(const std::string& path) {
         c.web.generator = c.panel_enabled;
         c.web.fonts_dir = o.fonts_dir;
     }
+    if (const auto* n = doc.find("nmos")) {
+        if (!n->is_object()) throw std::runtime_error(path + ": \"nmos\" must be an object");
+        c.nmos_enabled = get_bool(*n, "enabled", true, path);
+        if (c.nmos_enabled) load_nmos(c, *n, base, path + ": nmos");
+    }
     // An old config's "display" (offset colour limits) is ignored: the page
     // colours offsets by the AV timing bar's own limits.
     return c;
@@ -445,7 +519,7 @@ std::unique_ptr<source::Source> open_source(const InputConfig& in, const std::at
         f.progressive = !v.interlaced;
         f.by_field = v.interlaced;
         f.audio_channels = in.net_channels;
-        return std::make_unique<net::NetSource>(std::make_unique<net::WirePort>(net::shared_wire(), f, stop));
+        return std::make_unique<net::NetSource>(std::make_unique<net::WirePort>(net::shared_wire(), f, stop, in.route));
     }
     if (in.type == "generator" || in.type == "st2110") {
         gen::LoopbackOptions o;
@@ -482,7 +556,7 @@ std::unique_ptr<playout::GeneratorOutput> open_output(const Config& cfg) {
     try {
         o.name = "simulated ST 2110 output";
         o.live_name = "network output";
-        o.open = [] { return std::make_unique<net::SimOutput>(net::shared_wire()); };
+        o.open = [route = cfg.output_route] { return std::make_unique<net::SimOutput>(net::shared_wire(), net::SimSendOptions{}, route); };
         return std::make_unique<playout::GeneratorOutput>(cfg.output_generator, o);
     } catch (const std::exception& e) {
         throw std::runtime_error(std::string("output: ") + e.what());

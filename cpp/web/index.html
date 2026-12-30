@@ -713,6 +713,7 @@
         <button type="button" role="tab" class="tab" id="tabb-analyzer" data-tab="analyzer" aria-controls="tab-analyzer">Analyzer</button>
         <button type="button" role="tab" class="tab" id="tabb-status" data-tab="status" aria-controls="tab-status">Status</button>
         <button type="button" role="tab" class="tab" id="tabb-clock" data-tab="clock" aria-controls="tab-clock">Clock</button>
+        <button type="button" role="tab" class="tab" id="tabb-nmos" data-tab="nmos" aria-controls="tab-nmos" hidden>NMOS</button>
         <button type="button" role="tab" class="tab" id="tabb-events" data-tab="events" aria-controls="tab-events">Events<span class="tab-count" id="ev-unread" hidden></span></button>
         <button type="button" role="tab" class="tab" id="tabb-generator" data-tab="generator" aria-controls="tab-generator" hidden>Generator</button>
       </div><span class="spacer"></span>
@@ -783,6 +784,28 @@
       <div class="gen-actions"><button type="button" class="ctl" id="jam-save" data-help="jam_save">Save</button></div>
       <div id="jam-msg" class="ctl-note"></div>
       </div>
+    </section>
+    <section class="card set-panel" id="tab-nmos" role="tabpanel" aria-labelledby="tabb-nmos" hidden>
+      <h3 class="gen-sub">Registry</h3>
+      <dl class="info set-info">
+        <dt data-help="nmos_state">Registration</dt><dd id="nmos-state" data-help="nmos_state">–</dd>
+        <dt data-help="nmos_registry">In use</dt><dd id="nmos-registry" data-help="nmos_registry">–</dd>
+        <dt data-help="nmos_node">This device</dt><dd id="nmos-node" data-help="nmos_node">–</dd>
+        <dt data-help="nmos_drops">Times dropped</dt><dd id="nmos-drops" data-help="nmos_drops">–</dd>
+        <dt data-help="nmos_refused">Refused</dt><dd id="nmos-refused" data-help="nmos_refused">–</dd>
+      </dl>
+      <h3 class="gen-sub"><span data-help="nmos_connections">Connections</span></h3>
+      <dl class="info set-info" id="nmos-ends"></dl>
+      <h3 class="gen-sub">Registry address</h3>
+      <div id="nmos-lock"></div>
+      <div id="nmos-body">
+      <div class="ntp-grid">
+        <label for="nmos-url" data-help="nmos_url">Address</label><input type="text" id="nmos-url" data-help="nmos_url" spellcheck="false" autocomplete="off">
+      </div>
+      <div class="gen-actions"><button type="button" class="ctl" id="nmos-save" data-help="nmos_save">Save</button>
+        <button type="button" class="ctl" id="nmos-reset" data-help="nmos_reset">Reset</button></div>
+      </div>
+      <div id="nmos-msg" class="ctl-note"></div>
     </section>
     <section class="card set-panel" id="tab-events" role="tabpanel" aria-labelledby="tabb-events" hidden>
 
@@ -2174,19 +2197,19 @@ let pwWant = null;  // change or question (unlocked), reset (locked): asked for 
 function pwMessage(text, cls) { const m = $("pw-msg"); m.textContent = text; m.className = "ctl-note " + (cls || ""); }
 function pwClear() { for (const id of PW_FIELDS) if ("value" in $(id)) $(id).value = ""; pwMessage(""); }
 function genGate() {
-  const a = pwAccess, pw = a.mode === "password", inNames = setTab === "analyzer", inClock = setTab === "clock";
-  $(inNames ? "names-lock" : inClock ? "clock-lock" : "gen-lock-home").append($("gen-lock"));
+  const a = pwAccess, pw = a.mode === "password", inNames = setTab === "analyzer", inTab = setTab === "clock" || setTab === "nmos";
+  $(inNames ? "names-lock" : inTab ? setTab + "-lock" : "gen-lock-home").append($("gen-lock"));
   if (pwWant && (pwWant === "reset" ? a.allowed || !a.question : !a.allowed)) pwWant = null;
   const locked = pw && (!a.allowed || !!pwWant);
   if (a.allowed) names.unlocking = false;
-  $("gen-lock").hidden = !locked || (inNames && !names.unlocking); $("gen-body").hidden = $("clock-body").hidden = locked;
+  $("gen-lock").hidden = !locked || (inNames && !names.unlocking); $("gen-body").hidden = $("clock-body").hidden = $("nmos-body").hidden = locked;
   $("pw-setq").hidden = $("pw-change").hidden = $("pw-lock").hidden = !pw;
   if (!locked) { pwMode = null; return; }
   const mode = pwWant || (a.password_set ? "unlock" : "set"), m = PW_MODES[mode];
   const usable = mode !== "set" || a.can_set;
   if (mode !== pwMode) { pwClear(); if (mode === "question") $("pw-question").value = a.question || ""; }
   pwMode = mode;
-  $("pw-title").textContent = (inNames || inClock) && mode !== "reset" ? "Password" : m.title; $("pw-ok").textContent = m.ok;
+  $("pw-title").textContent = (inNames || inTab) && mode !== "reset" ? "Password" : m.title; $("pw-ok").textContent = m.ok;
   $("pw-asked").textContent = a.question || "";
   document.querySelector('label[for="pw-new"]').textContent = mode === "change" || mode === "reset" ? "New password" : "Password";
   $("pw-new").autocomplete = mode === "unlock" ? "current-password" : "new-password";
@@ -2835,7 +2858,7 @@ requestAnimationFrame(mtTick);
 // stays a readout. Closing keeps any unsaved generator edits as a draft;
 // the last tab and subtab are remembered in this browser.
 const setDlg = $("set-dlg");
-const TABS = ["columns", "analyzer", "status", "clock", "events", "generator"];
+const TABS = ["columns", "analyzer", "status", "clock", "nmos", "events", "generator"];
 const GEN_TABS = ["text", "offsets", "tones", "voice", "picture"];
 let setTab = null, genTab = "text", evSeen = null;
 function tabAvailable(t) { return !$("tabb-" + t).hidden; }
@@ -2858,10 +2881,10 @@ function ntpShow(d, fill) {
   $("ntp-reset").title = `Primary ${d.config_ntp_server || "none"}, fallback ${d.config_fallback_server || "none"}`;
   if (!d.can_save) $("ntp-msg").textContent = "No settings file is configured: changes last until the analyzer restarts.";
 }
-// Sends a change of the Clock tab; null when it was not taken, and `msg` says why.
-async function clockSend(method, body, msg) {
+// Sends a change of the Clock or NMOS tab; null when it was not taken, and `msg` says why.
+async function clockSend(method, body, msg, url = "api/clock") {
   let r;
-  try { r = await fetch("api/clock", { method, headers: genHeaders(), body: body ? JSON.stringify(body) : undefined }); }
+  try { r = await fetch(url, { method, headers: genHeaders(), body: body ? JSON.stringify(body) : undefined }); }
   catch (e) { msg.textContent = "Not sent: no connection to the analyzer."; return null; }
   const d = await r.json().catch(() => ({}));
   if (r.status === 401 && genPassworded()) {  // locked meanwhile (analyzer restarted, password changed)
@@ -2890,6 +2913,51 @@ async function ntpSend(method, body) {
 }
 $("ntp-save").addEventListener("click", () => ntpSend("PUT", { ntp_server: $("ntp-primary").value.trim(), fallback_server: $("ntp-fallback").value.trim() }));
 $("ntp-reset").addEventListener("click", () => ntpSend("DELETE"));
+
+// NMOS (Settings › NMOS): GET/PUT/DELETE /api/nmos. The tab is there when the
+// config turns NMOS on; its state is read once a second while it is open.
+let nmosTimer = 0;
+async function nmosLoad(fill) {
+  clearTimeout(nmosTimer);
+  try {
+    const r = await fetch("api/nmos", { cache: "no-store", headers: genHeaders() });
+    if (r.ok) nmosShow(await r.json(), fill);
+  } catch (e) { /* tried again below */ }
+  if (setDlg.open && setTab === "nmos") nmosTimer = setTimeout(nmosLoad, 1000);
+}
+function nmosShow(d, fill) {
+  const n = d.nmos;
+  $("tabb-nmos").hidden = !n.enabled;
+  if (!n.enabled) return;
+  if (fill && setTab === "nmos") { pwAccess = d.access; genGate(); }
+  const host = (u) => (u || "").replace("http://", "");
+  if (fill) $("nmos-url").value = host(n.registry);
+  $("nmos-state").textContent = { off: "No registry set", connecting: "Connecting…", registered: n.refused.length ? "Registered in part" : "Registered",
+    dropped: "Dropped by the registry, registering again", failed: "Not registered" }[n.state] + (n.error ? ": " + n.error : "");
+  $("nmos-state").style.color = n.state === "failed" || n.state === "dropped" || n.refused.length ? "var(--amber)" : "";
+  $("nmos-registry").textContent = n.registry ? host(n.registry) + (n.api ? ` (IS-04 ${n.api})` : "") : "–";
+  $("nmos-node").textContent = `${n.address}:${n.port}`;
+  $("nmos-drops").textContent = n.drops;
+  $("nmos-refused").textContent = n.refused.map((x) => `${x.label} (${x.type}): ${x.why}`).join("; ") || "None";
+  $("nmos-ends").replaceChildren(...n.connections.flatMap((x) => {
+    const dt = document.createElement("dt"), dd = document.createElement("dd");
+    dt.textContent = x.label;
+    dd.textContent = !x.active ? (x.sender ? "Off" : "Not connected") : x.address + (x.source && !x.sender ? ` from ${x.source}` : "");
+    dt.dataset.help = dd.dataset.help = "nmos_connections";
+    return [dt, dd];
+  }));
+  $("nmos-reset").title = n.configured.map(host).join(", ") || "none";
+}
+async function nmosSend(method, body) {
+  const d = await clockSend(method, body, $("nmos-msg"), "api/nmos");
+  if (!d) return;
+  nmosShow(d, true);
+  $("nmos-url").value = body ? body.registry : d.nmos.configured.length ? d.nmos.configured[0].replace("http://", "") : "";
+  $("nmos-msg").textContent = method === "DELETE" ? "Back to the config file's registry." : "Saved.";
+}
+$("nmos-save").addEventListener("click", () => nmosSend("PUT", { registry: $("nmos-url").value.trim() }));
+$("nmos-reset").addEventListener("click", () => nmosSend("DELETE"));
+nmosLoad(true);
 function selectTab(list, t) {
   for (const k of list) {
     const on = k === t;
@@ -2909,6 +2977,7 @@ function showTab(t) {
   if (t === "columns") loadColumns();
   else if (t === "analyzer") namesLoad();
   else if (t === "clock") ntpLoad().then(pwFocus);
+  else if (t === "nmos") { $("nmos-msg").textContent = ""; nmosLoad(true).then(pwFocus); }
   else if (t === "events") eventsSeen();
   else if (t === "generator") { showGenTab(genTab); pwFocus(); }
 }
@@ -3273,19 +3342,30 @@ const TIPS = {
   jam_time: ["Jam sync time", `The time of day when the generator's timecode is set to the exact time. Drop-frame timecode gains a few frames a day, so house timecode is set again once a day as well. Use the jam sync time of your house timecode, and the two agree all day. It is local time by this PC's clock, normally 00:00.`],
   jam_save: ["Save", `Keeps this time, also when the analyzer restarts. A running timecode follows at once and can jump by a few frames. The picture, the sound and the readings do not change.`],
   ntp_reset: ["Reset", `Goes back to the servers in the config file.`],
+  // Settings › NMOS
+  nmos_state: ["Registration", `Whether the plant's NMOS registry has this analyzer on its list, which is how controllers find it. It should read “Registered” within a few seconds of starting. “Registered in part” means the registry did not take everything, and Refused shows what.
+    If it says “Not registered”, check the address, the registry and the network to it. Connections that are already made keep working either way.`],
+  nmos_registry: ["Registry in use", `The registry the analyzer is registered with or trying to reach, and the version of IS-04 they speak. With more than one in the config file, it moves on to the next when one stops answering.`],
+  nmos_node: ["This device", `The address where controllers reach the analyzer to connect its inputs and output. It must be one they can get to over the network.`],
+  nmos_drops: ["Times dropped", `How many times the registry forgot the analyzer, which then registered again by itself. It counts from when the analyzer started and should stay at 0. A registry that restarts adds one. If it keeps growing, the fault is between the analyzer and the registry, and the registry's log should say why.`],
+  nmos_refused: ["Refused", `What the registry did not accept, with its own words for the reason. It should say None. The analyzer sends a refused part again a few times and keeps the rest registered.`],
+  nmos_connections: ["Connections", `The multicast address each input listens to and the output sends to, as set by the NMOS controller. An input that is not connected receives nothing. Connecting an input to another source clears its readings; making the same connection again does not.`],
+  nmos_url: ["Registry address", `The address and port of the NMOS registry, for example 192.0.2.10:8080. Leave it blank to register with none.`],
+  nmos_save: ["Save", `Moves to this registry now and keeps it when the analyzer restarts. The connections do not change.`],
+  nmos_reset: ["Reset", `Goes back to the registry in the config file.`],
   // Settings › Events
   events: ["Events", `What the analyzer has noticed, newest first, with times in UTC: locks, losses, changes in offset, and settings changed by operators. It goes quiet once every channel is locked. Repeated losses point to an unstable source.`],
   // Generator password
   pw_asked: ["Security question", `The question chosen for this password. Answer it to set a new one.`],
   pw_current: ["Current password", `The generator password in use now.`],
-  pw_new: ["Password", `Unlocks the generator settings, the clock settings and the channel names in this browser tab. Everything else on the page is open to everyone.`],
+  pw_new: ["Password", `Unlocks the generator settings, the clock and NMOS settings and the channel names in this browser tab. Everything else on the page is open to everyone.`],
   pw_again: ["Repeat password", `The same password again, to catch typing mistakes.`],
   pw_question: ["Security question", `What Forgot password will ask. Anyone who opens this page can read it, so do not put the answer in it.`],
   pw_answer: ["Answer", `The answer to the security question. Upper and lower case do not matter.`],
   pw_forgot: ["Forgot password", `Sets a new password after you answer the security question.`],
   pw_setq: ["Security question", `Changes the question and answer used by Forgot password.`],
   pw_change: ["Change password", `Replaces the generator password. You need the current one.`],
-  pw_lock: ["Lock", `Locks the generator settings, the clock settings and the channel names in this browser tab. The generator keeps running as it is.`],
+  pw_lock: ["Lock", `Locks the generator settings, the clock and NMOS settings and the channel names in this browser tab. The generator keeps running as it is.`],
   // Generator › Text
   g_canvas: ["Text layout", `The text on the generated picture. Drag a line to move it, or a corner to resize it. It snaps to centers; hold Shift to place it freely.
     Keep text clear of the clock and the QR code, because covering them can disturb the timing. The picture changes when you save.`],

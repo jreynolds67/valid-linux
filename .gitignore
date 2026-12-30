@@ -27,5 +27,6 @@ config/generator_text.json
 config/web_ui.json
 config/generator_password.json
 config/channel_labels.json
+config/nmos_state.json
 fonts/
 renders/

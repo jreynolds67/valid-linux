@@ -265,4 +265,30 @@ Object& Object::add(std::string_view k, bool v) { key(k); body_ += v ? "true" : 
 Object& Object::add_null(std::string_view k) { key(k); body_ += "null"; return *this; }
 Object& Object::add_raw(std::string_view k, std::string_view j) { key(k); body_ += j; return *this; }
 
+std::string dump(const Value& v) {
+    switch (v.type()) {
+        case Value::Type::Null: return "null";
+        case Value::Type::Bool: return v.as_bool() ? "true" : "false";
+        case Value::Type::Number: {
+            const double d = v.as_number();
+            if (!std::isfinite(d)) return "null";
+            char b[40];
+            std::snprintf(b, sizeof b, d == std::floor(d) && std::abs(d) < 1e15 ? "%.0f" : "%.17g", d);
+            return b;
+        }
+        case Value::Type::String: return quote(v.as_string());
+        case Value::Type::Array: {
+            std::string o = "[";
+            for (const auto& x : v.as_array()) o += (o.size() > 1 ? "," : "") + dump(x);
+            return o + "]";
+        }
+        case Value::Type::Object: {
+            std::string o = "{";
+            for (const auto& [k, x] : v.as_object()) o += (o.size() > 1 ? "," : "") + quote(k) + ":" + dump(x);
+            return o + "}";
+        }
+    }
+    return "null";
+}
+
 }  // namespace valid::json

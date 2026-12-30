@@ -1,0 +1,17 @@
+{
+  "inputs": [
+    { "type": "st2110", "device": "sim-output", "channels": 16 },
+    { "type": "st2110", "device": "sim-output", "channels": 16 }
+  ],
+  "output": { "type": "st2110", "device": "sim", "format": "1080p59.94" },
+  "nmos": {
+    "enabled": true,
+    "registry": "192.0.2.10:8080",
+    "output_video": "233.252.0.1:5004",
+    "output_audio": "233.252.0.2:5004"
+  },
+  "mode": "AUTO",
+  "profile_dir": "../docs/profiles",
+  "web": { "enabled": true, "host": "127.0.0.1", "port": 8080 },
+  "generator": { "enabled": true }
+}

@@ -77,7 +77,8 @@ std::shared_ptr<SimWire> shared_wire() {
 
 // --- SimOutput
 
-SimOutput::SimOutput(std::shared_ptr<SimWire> wire, SimSendOptions opt) : wire_(std::move(wire)), opt_(opt) {}
+SimOutput::SimOutput(std::shared_ptr<SimWire> wire, SimSendOptions opt, std::shared_ptr<const Route> route)
+    : wire_(std::move(wire)), opt_(opt), route_(std::move(route)) {}
 
 SimOutput::~SimOutput() { stop(); }
 
@@ -165,7 +166,19 @@ void SimOutput::run() {
         std::lock_guard<std::mutex> lk(done_m_);
         if (completion_) completion_(k, c, rtp);
     };
+    unsigned version = 0;
+    std::shared_ptr<const Address> video_to, audio_to;
     for (std::int64_t k = first_;; ++k) {
+        if (route_ && version != route_->version()) {
+            version = route_->version();
+            const auto to = route_->get();
+            const auto of = [&](Essence e) {
+                const auto& a = to[static_cast<std::size_t>(e)];
+                return a ? std::make_shared<const Address>(*a) : nullptr;
+            };
+            video_to = of(Essence::Video);
+            audio_to = of(Essence::Audio);
+        }
         const std::int64_t n = k - first_;
         const std::int64_t whole = n * mode_.fps_den / mode_.fps_num, part = n * mode_.fps_den % mode_.fps_num;
         const std::int64_t at_ns = start_ns + whole * 1000000000 + part * 1000000000 / mode_.fps_num;
@@ -211,7 +224,8 @@ void SimOutput::run() {
             p.channels = ch_;
             p.samples.resize(size);
             for (std::size_t j = 0; j < size; ++j) p.samples[j] = sound[i + j] / 2147483648.0;
-            wire_->send(std::move(p), !opt_.realtime, quit_);
+            p.to = audio_to;
+            if (!route_ || audio_to) wire_->send(std::move(p), !opt_.realtime, quit_);
         }
         // Frame k-1 has left by now.
         if (leaving) done(leaving->first, playout::Completion::Displayed, opt_.realtime ? std::optional(leaving->second) : std::nullopt);
@@ -227,6 +241,8 @@ void SimOutput::run() {
         p.v210 = pic->v210;
         if (pic->tc) wire_->timecode(k, *pic->tc);
         leaving = {k, p.rtp};
+        if (route_ && !video_to) continue;
+        p.to = video_to;
         if (mode_.progressive) {
             wire_->send(std::move(p), !opt_.realtime, quit_);
             continue;
@@ -249,11 +265,20 @@ void SimOutput::run() {
 
 // --- WirePort
 
-WirePort::WirePort(std::shared_ptr<SimWire> wire, profile::InputFormat fmt, const std::atomic<bool>* stop)
-    : tap_(wire->listen()), fmt_(std::move(fmt)), stop_(stop) {}
+WirePort::WirePort(std::shared_ptr<SimWire> wire, profile::InputFormat fmt, const std::atomic<bool>* stop, std::shared_ptr<const Route> route)
+    : tap_(wire->listen()), fmt_(std::move(fmt)), stop_(stop), route_(std::move(route)) {}
 
 bool WirePort::feed(Receiver& r) {
     if (stop_ && *stop_) return false;
+    if (route_ && version_ != route_->version()) {
+        version_ = route_->version();
+        const auto now = route_->get();
+        // The same streams taken again: nothing changes, and no reading is lost.
+        if (now != taken_) {
+            taken_ = now;
+            r.switched(now[0] || now[1] ? "the input was connected to another source" : "the input was disconnected");
+        }
+    }
     SimWire::Item i;
     {
         std::unique_lock<std::mutex> lk(tap_->m);
@@ -261,6 +286,12 @@ bool WirePort::feed(Receiver& r) {
         i = std::move(tap_->q.front());
         tap_->q.pop_front();
         tap_->cv.notify_all();
+    }
+    if (route_) {
+        const auto& want = taken_[static_cast<std::size_t>(i.picture ? Essence::Video : Essence::Audio)];
+        if (!want || !i.to || want->group != i.to->group || want->port != i.to->port ||
+            (!want->source.empty() && want->source != i.to->source))
+            return true;
     }
     if (!i.picture) {
         SoundPacket p;

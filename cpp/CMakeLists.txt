@@ -143,7 +143,15 @@ add_library(valid_net src/net/receiver.cpp src/net/sim_port.cpp src/net/sim_outp
 target_include_directories(valid_net PUBLIC include)
 target_link_libraries(valid_net PUBLIC valid_playout valid_transport valid_st2110 valid_core)   # each uses the other: InputFormat
 
-target_link_libraries(valid_core PUBLIC Threads::Threads valid_net valid_gen valid_transport valid_st2110 valid_qr valid_utc)
+# NMOS: registers with the plant's registry and takes connections.
+add_library(valid_nmos src/nmos/http.cpp src/nmos/node.cpp)
+target_include_directories(valid_nmos PUBLIC include)
+target_link_libraries(valid_nmos PUBLIC valid_core valid_st2110 valid_utc Threads::Threads)
+if(WIN32)
+  target_link_libraries(valid_nmos PUBLIC ws2_32)
+endif()
+
+target_link_libraries(valid_core PUBLIC Threads::Threads valid_nmos valid_net valid_gen valid_transport valid_st2110 valid_qr valid_utc)
 if(WIN32)
   target_link_libraries(valid_core PUBLIC ws2_32)
 endif()
@@ -339,6 +347,14 @@ target_link_libraries(test_net_service PRIVATE valid_core)
 add_test(NAME net_service COMMAND test_net_service "${CMAKE_CURRENT_SOURCE_DIR}/..")
 add_test(NAME net_service_output COMMAND test_net_service "${CMAKE_CURRENT_SOURCE_DIR}/.." output)
 set_tests_properties(net_service net_service_output PROPERTIES RUN_SERIAL TRUE)   # its generators run in real time
+
+# NMOS against a registry of our own that drops, refuses and fails; and what
+# a controller's connections do to the readings ("route").
+add_executable(test_nmos tests/test_nmos.cpp)
+target_link_libraries(test_nmos PRIVATE valid_core)
+add_test(NAME nmos COMMAND test_nmos)
+add_test(NAME nmos_route COMMAND test_nmos route "${CMAKE_CURRENT_SOURCE_DIR}/..")
+set_tests_properties(nmos nmos_route PROPERTIES RUN_SERIAL TRUE)   # against the clock
 
 add_executable(test_missing_sound tests/test_missing_sound.cpp)
 target_link_libraries(test_missing_sound PRIVATE valid_core)

@@ -70,6 +70,10 @@ public:
     explicit Receiver(const profile::InputFormat& fmt);
     void sound(const SoundPacket& p);
     void picture(const Picture& p);
+    // What comes from now on is from another source (or nothing comes). Said as
+    // a lost signal: no reading goes on across it, also where the timestamps
+    // of both sources happen to follow each other.
+    void switched(const std::string& why);
     // Nothing more comes: what was held back is passed on.
     void finish();
     // The next unit, valid until the next call; nullopt: nothing yet.
@@ -93,7 +97,8 @@ private:
     void restart_sound(std::int64_t at, const std::string& why);
     void append(std::span<const double> samples);
     void flush();
-    void jump(const std::string& why, double t);
+    void say(const std::string& why, double t);
+    void jump(const std::string& why, double t);   // say(), counted
     double picture_time(std::int64_t ticks) const;
     void follow(std::int64_t ticks, const Picture& p);
     bool fits(const Picture& p) const;
@@ -120,6 +125,7 @@ private:
     std::optional<double> x0_;
     std::int64_t first_tick_ = 0;
     std::int64_t last_n_ = -1;
+    double last_picture_s_ = 0;
     std::deque<std::int64_t> stamps_;    // the last ones, all of pictures of this size:
     int width_ = 0, height_ = 0;
     bool fields_ = false;
