@@ -25,6 +25,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -57,7 +58,7 @@ inline constexpr double kLongestFillS = 0.034;    // a longer loss is a disconti
 
 class Receiver {
 public:
-    Receiver(const profile::InputFormat& fmt, int channels);
+    explicit Receiver(const profile::InputFormat& fmt);
     void sound(const SoundPacket& p);
     void picture(const Picture& p);
     // Nothing more comes: what was held back is passed on.
@@ -111,11 +112,14 @@ private:
 class Port {
 public:
     virtual ~Port() = default;
-    virtual profile::InputFormat format() const = 0;
-    virtual int channels() const = 0;
+    virtual profile::InputFormat format() const = 0;   // audio_channels: those of every sound packet
     virtual std::string describe() const = 0;
     // Hands on what came next. Blocks until something does; false: the end.
     virtual bool feed(Receiver& r) = 0;
+    virtual std::string end_reason() const { return {}; }   // after feed() said false
+    virtual void want_color(bool on) { (void)on; }          // before each feed()
+    // SimPort: the source it sends (its generator can be changed while running).
+    virtual source::Source* simulated() { return nullptr; }
 };
 
 class NetSource final : public source::Source {
@@ -125,12 +129,18 @@ public:
     std::string describe() const override { return port_->describe(); }
     const char* source_class() const override { return "st2110"; }
     source::Unit next() override;
-    const Counts& counts() const { return rx_.counts(); }   // next()'s thread
+    // Both from any thread.
+    transport::Reading transport() const override;
+    Counts counts() const;
+    source::Source* simulated() const { return port_->simulated(); }
 
 private:
     std::unique_ptr<Port> port_;
     Receiver rx_;
     bool ended_ = false;
+    mutable std::mutex m_;               // the two below
+    Counts counts_;
+    transport::Reading transport_;
 };
 
 }  // namespace valid::net

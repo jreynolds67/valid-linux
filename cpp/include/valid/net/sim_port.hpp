@@ -14,8 +14,12 @@
 namespace valid::net {
 
 struct SimOptions {
-    // TAI second of the source's time 0. A multiple of 1001: there a picture
-    // of every format and a sound sample both lie on the PTP grid.
+    // The source runs in real time: its time 0 is a moment just after the
+    // first feed(), and packets arrive when they are made. Otherwise time 0 is
+    // start_tai_s and packets arrive delay_ns after their timestamp.
+    bool realtime = false;
+    // A multiple of 1001: there a picture of every format and a sound sample
+    // both lie on the PTP grid.
     std::int64_t start_tai_s = 1001LL * 1790000;
     std::int64_t delay_ns = 600000;      // from the timestamp to the first packet's arrival
     std::uint16_t first_seq = 0;
@@ -28,15 +32,23 @@ struct SimOptions {
 class SimPort final : public Port {
 public:
     SimPort(std::unique_ptr<source::Source> from, int channels, SimOptions opt = {});
-    profile::InputFormat format() const override { return from_->format(); }
-    int channels() const override { return ch_; }
+    profile::InputFormat format() const override {
+        auto f = from_->format();
+        f.audio_channels = ch_;
+        return f;
+    }
     std::string describe() const override { return "simulated ST 2110 input: " + from_->describe(); }
     bool feed(Receiver& r) override;
+    std::string end_reason() const override { return end_; }
+    void want_color(bool on) override { from_->set_want_color(on); }
+    source::Source* simulated() override { return from_.get(); }
 
 private:
     std::unique_ptr<source::Source> from_;
     int ch_;
     SimOptions opt_;
+    std::string end_;
+    std::int64_t start_ = -1;            // time 0 as a 48 kHz sample count since the PTP epoch
     std::int64_t samples_ = 0, pictures_ = 0;
     long long packets_ = 0;
     std::vector<double> rest_;           // less than a packet

@@ -3,6 +3,7 @@
 
 #include "valid/decklink/capture.hpp"
 #include "valid/decklink/mock.hpp"
+#include "valid/net/sim_port.hpp"
 #include "valid/blits.hpp"
 #include "valid/common_move.hpp"
 #include "valid/auto_reader.hpp"
@@ -222,6 +223,19 @@ Config load_config(const std::string& path) {
             const double mf = in->number("max_frames").value_or(0.0);
             if (!(mf >= 0 && mf == std::floor(mf))) throw std::runtime_error(path + ": " + where + ".max_frames must be a whole number >= 0");
             x.generator_max_frames = static_cast<long long>(mf);
+        } else if (x.type == "st2110") {
+            x.net_device = in->string("device").value_or("");
+            if (x.net_device != "sim")
+                throw std::runtime_error(path + ": " + where + ".device must be \"sim\": a real network card is not supported yet");
+            x.net_channels = static_cast<int>(in->number("channels").value_or(16));
+            if (x.net_channels < 1 || x.net_channels > 64) throw std::runtime_error(path + ": " + where + ".channels must be 1-64");
+            x.generator = parse_generator(*in, base, path + ": " + where);
+            if (x.generator.format.interlaced)
+                throw std::runtime_error(path + ": " + where + ".format: the simulated ST 2110 input sends progressive formats only");
+            x.realtime = get_bool(*in, "realtime", true, path);
+            const double mf = in->number("max_frames").value_or(0.0);
+            if (!(mf >= 0 && mf == std::floor(mf))) throw std::runtime_error(path + ": " + where + ".max_frames must be a whole number >= 0");
+            x.generator_max_frames = static_cast<long long>(mf);
         } else if (x.type == "decklink") {
             // Live capture (spec 5.2). "device": an index from `valid devices`,
             // part of a device name, or "mock" (the software loopback card).
@@ -282,7 +296,7 @@ Config load_config(const std::string& path) {
                 }
             }
         } else {
-            throw std::runtime_error(path + ": " + where + ".type must be \"file\", \"generator\" or \"decklink\"");
+            throw std::runtime_error(path + ": " + where + ".type must be \"file\", \"generator\", \"st2110\" or \"decklink\"");
         }
         c.inputs.push_back(std::move(x));
     }
@@ -511,7 +525,7 @@ std::unique_ptr<source::Source> open_source(const InputConfig& in, const std::at
         o.stop = stop;
         return std::make_unique<source::FileSource>(std::move(o));
     }
-    if (in.type == "generator") {
+    if (in.type == "generator" || in.type == "st2110") {
         gen::LoopbackOptions o;
         o.realtime = in.realtime;
         o.max_frames = in.generator_max_frames;
@@ -519,7 +533,11 @@ std::unique_ptr<source::Source> open_source(const InputConfig& in, const std::at
         o.utc_now = [] { return utc::process_clock().now_ns(); };
         o.utc_quality = [] { return utc::quality(utc::process_clock().status()); };
         try {
-            return std::make_unique<gen::LoopbackSource>(in.generator, o);
+            auto from = std::make_unique<gen::LoopbackSource>(in.generator, o);
+            if (in.type == "generator") return from;
+            net::SimOptions s;
+            s.realtime = in.realtime;
+            return std::make_unique<net::NetSource>(std::make_unique<net::SimPort>(std::move(from), in.net_channels, std::move(s)));
         } catch (const std::exception& e) {
             throw source::SourceError(std::string("generator: ") + e.what());
         }
@@ -587,6 +605,10 @@ namespace {
 
 // A live input that cannot wait for the analysis (the mock card behaves so).
 bool is_card(const std::string& source_class) { return source_class == "decklink" || source_class == "mock"; }
+
+// Any input that cannot wait: its queue is long, tone estimates and the QR
+// search run beside the reading. Says nothing about a card's faults.
+bool is_live(const std::string& source_class) { return is_card(source_class) || source_class == "st2110"; }
 
 // One unit after the reader has seen it, with what the reader had to say, or
 // only the latter (after a command). Made by the thread that measures the
@@ -775,7 +797,7 @@ struct Lane : Reading {
             switch (u.kind) {
                 case source::Unit::Kind::Frame:
                     an->push_frame(u.frame, u.t_s);
-                    if (!is_card(src_class)) break;
+                    if (!is_live(src_class)) break;
                     raster.push(u.frame, u.t_s);
                     if (raster.other() != other_seen) {
                         other_seen = raster.other();
@@ -1050,7 +1072,7 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         l->fmt = srcs[i]->format();
         l->src_class = srcs[i]->source_class();
         l->format_short = short_format(l->fmt);   // for fail()
-        if (is_card(l->src_class)) {
+        if (is_live(l->src_class)) {
             qrmon::Options q;
             q.background = true;
             l->qr = std::make_unique<qrmon::Monitor>(q);
@@ -1185,7 +1207,7 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         lc.filter_window = cfg.filter_window;
         lc.analysis_interval_s = cfg.analysis_interval_s;
         lc.video_window_cycles = cfg.video_window_cycles;
-        lc.background_estimates = is_card(l.src_class);
+        lc.background_estimates = is_live(l.src_class);
         // Several inputs: a small fixed set each, together half the machine's
         // threads for the passes and one more each for the tone estimates.
         // With a full set each (8 + 3) their bursts filled every core of the
@@ -1870,8 +1892,16 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
             .add_raw("channels", chans);
         if (is_card(l.src_class)) o.add("audio_repairs", l.repaired.load());
         else o.add_null("audio_repairs");
-        if (is_card(l.src_class)) o.add("audio_filled", l.sound_filled);
+        if (is_live(l.src_class)) o.add("audio_filled", l.sound_filled);
         else o.add_null("audio_filled");
+        if (const auto* n = dynamic_cast<const net::NetSource*>(l.src)) {
+            const auto c = n->counts();
+            o.add_raw("network", json::Object().add("sound_packets", c.packets).add("sound_lost", c.lost).add("sound_reordered", c.reordered)
+                                     .add("sound_late", c.late).add("pictures", c.pictures).add("pictures_incomplete", c.incomplete)
+                                     .add("timestamp_jumps", c.jumps).str());
+        } else {
+            o.add_null("network");
+        }
         if (const auto log_error = log.error(); log_error.empty()) o.add_null("log_error");
         else o.add("log_error", log_error);
         if (with_events) {
@@ -2122,7 +2152,7 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
                     if (u.missing) {
                         ++l.sound_filled;
                         char b[128];
-                        std::snprintf(b, sizeof b, "the card left out %.1f ms of sound; the reading goes on without the cycle it touches",
+                        std::snprintf(b, sizeof b, "%.1f ms of sound did not arrive; the reading goes on without the cycle it touches",
                                       1e3 * double(u.missing) / l.fmt.sample_rate);
                         lane_event(l, u.t_s, b);
                     }
@@ -2154,7 +2184,7 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
                         l.before.reset();
                         // Another picture altogether: its codes are looked for anew.
                         qrmon::Options q;
-                        q.background = is_card(l.src_class);
+                        q.background = is_live(l.src_class);
                         l.qr = std::make_unique<qrmon::Monitor>(q);
                     }
                     break;
@@ -2182,7 +2212,7 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         // only measures.
         for (auto& lp : lanes) {
             Lane* l = lp.get();
-            const bool card = is_card(l->src_class);
+            const bool card = is_live(l->src_class);
             // A card's input can turn to a larger format while it runs.
             double bytes_per_s = queued_bytes_per_s(l->fmt);
             if (card) {
