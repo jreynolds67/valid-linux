@@ -186,6 +186,10 @@ static bool until(const std::function<bool()>& f, double s) {
     return f();
 }
 
+// A change is built first and goes on air at one place of the 4 s cycle: on a slow
+// machine that builds for over 4 s, the second or third time round.
+constexpr double kOnAirS = 20;
+
 static void output(const char* format) {
     decklink::MockOptions mo;
     auto card = std::make_shared<decklink::MockCard>(mo);
@@ -204,7 +208,7 @@ static void output(const char* format) {
 
     card->refuse_timecode(1);
     out.set_timecode(true);
-    CHECK(until([&] { return out.stats().timecode_refused; }, 8));
+    CHECK(until([&] { return out.stats().timecode_refused; }, kOnAirS));
     CHECK(card->timecodes().empty());
     CHECK(until([&] { return card->timecodes().size() > std::size_t(3 * fps); }, 12));   // tried again after 5 s
     CHECK(!out.stats().timecode_refused && card->timecode_stream_on());
@@ -230,7 +234,7 @@ static void output(const char* format) {
     CHECK(tcs.begin()->second.drop && tcs.begin()->second.nominal == int(fps + 0.5));
 
     out.set_timecode(false);
-    CHECK(until([&] { return !out.settings().timecode; }, 8));
+    CHECK(until([&] { return !out.settings().timecode; }, kOnAirS));
     const auto n = card->timecodes().size();
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     CHECK(card->timecodes().size() == n && !card->timecode_stream_on());

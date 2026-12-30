@@ -1,0 +1,136 @@
+// An ST 2110 input on a plain network card.
+//
+// A Port (a network card, or SimPort) hands over what arrived: sound packets
+// with their RTP sequence number and timestamp, and whole pictures with
+// theirs. The Receiver puts them on one time line, that of the senders' RTP
+// timestamps (TAI), and nothing else decides where a sample or a picture
+// goes: not when it arrived, not how many came before it.
+//
+//   - A lost sound packet is known by its number. It becomes silence of the
+//     same length, said in Unit::missing, so that nothing is timed on it and
+//     the sound after it stays in its place. Closed up instead, every later
+//     reading would be off by its length, and still LOCKED.
+//   - Packets that overtook each other are put back in order; the second copy
+//     of one is dropped.
+//   - A longer loss, or timestamps that jump, is a discontinuity.
+//   - A picture with packets missing is left out, never shown with old rows.
+//
+// No reading is looked at here, and no sound is changed.
+#pragma once
+
+#include "valid/source.hpp"
+#include "valid/transport.hpp"
+
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace valid::net {
+
+struct SoundPacket {
+    std::uint16_t seq = 0;
+    std::uint32_t rtp = 0;               // media clock: sample count since the PTP epoch, 32 bits
+    std::int64_t arrival_tai_ns = 0;     // only picks the wrap of rtp
+    std::span<const double> samples;     // interleaved
+};
+
+struct Picture {
+    std::uint32_t rtp = 0;               // 90 kHz
+    std::int64_t first_tai_ns = 0;       // when its first packet came in (the card's clock)
+    bool complete = true;                // no packet of it missing
+    video::Frame frame;
+};
+
+struct Counts {
+    long long packets = 0, lost = 0, reordered = 0, late = 0;   // sound packets; late: also second copies
+    long long pictures = 0, incomplete = 0;
+    long long jumps = 0;                 // discontinuities said here
+};
+
+inline constexpr std::size_t kReorder = 8;        // packets waited for one that is not there (1 ms at 0.125 ms)
+inline constexpr double kLongestFillS = 0.034;    // a longer loss is a discontinuity: two pictures
+
+class Receiver {
+public:
+    Receiver(const profile::InputFormat& fmt, int channels);
+    void sound(const SoundPacket& p);
+    void picture(const Picture& p);
+    // Nothing more comes: what was held back is passed on.
+    void finish();
+    // The next unit, valid until the next call; nullopt: nothing yet.
+    std::optional<source::Unit> pop();
+    const Counts& counts() const { return n_; }
+    transport::Reading transport() const { return timer_.reading(); }
+
+private:
+    struct Item {
+        source::Unit u;
+        std::vector<double> audio;
+        std::vector<std::uint8_t> luma, cb, cr;
+    };
+    struct Held { std::int64_t at = 0; std::vector<double> samples; };
+
+    void origin(std::int64_t tai_ns);
+    double sound_time(std::int64_t sample) const;
+    void take(std::int64_t at, std::span<const double> samples);
+    void drain(bool all);
+    void restart_sound(std::int64_t at, const std::string& why);
+    void append(std::span<const double> samples);
+    void flush();
+    void jump(const std::string& why, double t);
+
+    profile::InputFormat fmt_;
+    int ch_ = 0;
+    std::int64_t rate_ = 48000;
+    std::optional<std::int64_t> t0_s_;   // TAI second that is stream time 0
+    std::deque<Item> out_;
+    Item current_;
+    Counts n_;
+    transport::Timer timer_;
+
+    // Sound: the next packet's number (unwrapped) and first sample.
+    bool heard_ = false;
+    std::int64_t next_seq_ = 0, next_at_ = 0;
+    std::map<std::int64_t, Held> held_;  // by number
+    int off_ = 0, behind_ = 0;           // packets in a row stamped elsewhere / numbered before the next
+    std::vector<double> block_;          // from block_at_, not yet passed on
+    std::int64_t block_at_ = 0;
+    std::size_t block_missing_ = 0;
+
+    // Pictures: the first one's place in 90 kHz ticks, not rounded.
+    std::optional<double> x0_;
+    std::int64_t first_tick_ = 0;
+    std::int64_t last_n_ = -1;
+};
+
+class Port {
+public:
+    virtual ~Port() = default;
+    virtual profile::InputFormat format() const = 0;
+    virtual int channels() const = 0;
+    virtual std::string describe() const = 0;
+    // Hands on what came next. Blocks until something does; false: the end.
+    virtual bool feed(Receiver& r) = 0;
+};
+
+class NetSource final : public source::Source {
+public:
+    explicit NetSource(std::unique_ptr<Port> port);
+    profile::InputFormat format() const override { return port_->format(); }
+    std::string describe() const override { return port_->describe(); }
+    const char* source_class() const override { return "st2110"; }
+    source::Unit next() override;
+    const Counts& counts() const { return rx_.counts(); }   // next()'s thread
+
+private:
+    std::unique_ptr<Port> port_;
+    Receiver rx_;
+    bool ended_ = false;
+};
+
+}  // namespace valid::net
