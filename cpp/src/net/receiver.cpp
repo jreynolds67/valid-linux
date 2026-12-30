@@ -26,6 +26,23 @@ std::int64_t unwrap(std::uint32_t rtp, std::int64_t tai_ns, std::int64_t rate) {
     return about + static_cast<std::int32_t>(rtp - static_cast<std::uint32_t>(about));
 }
 
+// The rate that these stamps, one a picture, are of; each may be off by what
+// picture() allows. Told apart safely: the closest two, 59.94 and 60, drift 10
+// ticks apart over kFormatStands pictures.
+std::optional<std::pair<int, int>> rate_of(const std::deque<std::int64_t>& stamps) {
+    static constexpr std::pair<int, int> kRates[] = {{60000, 1001}, {60, 1}, {50, 1}, {30000, 1001}, {30, 1}, {25, 1}, {24000, 1001}, {24, 1}};
+    for (const auto& [num, den] : kRates) {
+        double lo = 0, hi = 0;
+        for (std::size_t i = 1; i < stamps.size(); ++i) {
+            const double e = static_cast<double>(stamps[i] - stamps[0]) - static_cast<double>(i) * transport::kRtpRate * den / num;
+            lo = std::min(lo, e);
+            hi = std::max(hi, e);
+        }
+        if (hi - lo <= kPictureJumpTicks + 1) return std::pair{num, den};
+    }
+    return std::nullopt;
+}
+
 }  // namespace
 
 Receiver::Receiver(const profile::InputFormat& fmt)
@@ -39,6 +56,36 @@ void Receiver::origin(std::int64_t tai_ns) {
 
 double Receiver::sound_time(std::int64_t sample) const {
     return static_cast<double>(sample - *t0_s_ * rate_) / static_cast<double>(rate_);
+}
+
+double Receiver::picture_time(std::int64_t ticks) const {
+    return static_cast<double>(ticks - *t0_s_ * transport::kRtpRate) / static_cast<double>(transport::kRtpRate);
+}
+
+// Looks at the picture stamped `ticks`, before it is passed on.
+void Receiver::follow(std::int64_t ticks, int width, int height) {
+    if (width != width_ || height != height_) {
+        width_ = width;
+        height_ = height;
+        stamps_.clear();
+    }
+    stamps_.push_back(ticks);
+    if (stamps_.size() > kFormatStands) stamps_.pop_front();
+    if (stamps_.size() < kFormatStands) return;
+    const auto rate = rate_of(stamps_);
+    if (!rate) return;
+    const auto [num, den] = *rate;
+    if (width == fmt_.width && height == fmt_.height && static_cast<std::int64_t>(num) * fmt_.fps_den == static_cast<std::int64_t>(fmt_.fps_num) * den) return;
+    fmt_.width = width;
+    fmt_.height = height;
+    fmt_.fps_num = num;
+    fmt_.fps_den = den;
+    flush();
+    jump("input format changed to " + fmt_.video_key(), picture_time(ticks));
+    out_.back().u.format = fmt_;
+    timer_ = transport::Timer(width, height, num, den);
+    x0_.reset();
+    last_n_ = -1;
 }
 
 void Receiver::jump(const std::string& why, double t) {
@@ -148,6 +195,9 @@ void Receiver::sound(const SoundPacket& p) {
 void Receiver::picture(const Picture& p) {
     origin(p.first_tai_ns);
     ++n_.pictures;
+    const std::int64_t v = unwrap(p.rtp, p.first_tai_ns, transport::kRtpRate);
+    follow(v, p.frame.width, p.frame.height);
+    if (p.frame.width != fmt_.width || p.frame.height != fmt_.height) return;   // perhaps a new format: see follow()
     timer_.on_frame(p.rtp, static_cast<double>(p.first_tai_ns) * 1e-9);
     // Its packets are missing: the pictures around it are then two apart, and
     // the reader sees that for itself.
@@ -159,7 +209,6 @@ void Receiver::picture(const Picture& p) {
     // place x0 is kept instead, as what all stamps since allow: a stamp is
     // never more than one tick before the time it stands for, and never after
     // it. For a sender on the PTP grid that is exact.
-    const std::int64_t v = unwrap(p.rtp, p.first_tai_ns, transport::kRtpRate);
     const double period = static_cast<double>(transport::kRtpRate) * fmt_.fps_den / fmt_.fps_num;
     std::int64_t n = 0;
     if (x0_) {
@@ -169,8 +218,7 @@ void Receiver::picture(const Picture& p) {
         if (n <= last_n_ && last_n_ - n < 8 && std::abs(e) <= kPictureJumpTicks) return;   // a second copy, or too late
         if (n <= last_n_ || e > kPictureJumpTicks || e < -1 - kPictureJumpTicks) {
             flush();
-            jump("the sender's picture timestamps jumped",
-                 static_cast<double>(v - *t0_s_ * transport::kRtpRate) / static_cast<double>(transport::kRtpRate));
+            jump("the sender's picture timestamps jumped", picture_time(v));
             timer_.reset();
             x0_.reset();
         } else if (e > 0) {
@@ -223,12 +271,23 @@ std::optional<source::Unit> Receiver::pop() {
     return current_.u;
 }
 
-NetSource::NetSource(std::unique_ptr<Port> port) : port_(std::move(port)), rx_(port_->format()) {}
+NetSource::NetSource(std::unique_ptr<Port> port) : port_(std::move(port)), rx_(port_->format()), fmt_(port_->format()) {}
+
+profile::InputFormat NetSource::format() const {
+    std::lock_guard<std::mutex> lk(m_);
+    return fmt_;
+}
 
 source::Unit NetSource::next() {
     for (;;) {
         if (interrupted()) return {};
-        if (const auto u = rx_.pop()) return *u;
+        if (const auto u = rx_.pop()) {
+            if (u->format) {
+                std::lock_guard<std::mutex> lk(m_);
+                fmt_ = *u->format;
+            }
+            return *u;
+        }
         if (ended_) {
             source::Unit end;
             end.text = port_->end_reason();

@@ -4,19 +4,25 @@
 // also where the 32-bit RTP counters wrap. "faults": packets lost, doubled
 // and overtaken never move a reading, and losing sound is never silent.
 // "stamps": senders whose timestamps jitter or jump; pictures incomplete.
+// "formats": a source that changes its picture size or rate is followed;
+// "service": the same through the whole program, read in each format.
 //
-//   test_net_receiver <docs/profiles dir> <clean|faults|stamps>
+//   test_net_receiver <docs/profiles dir> <clean|faults|stamps|formats|service>
 #include "valid/gen/loopback.hpp"
 #include "valid/live.hpp"
 #include "valid/net/sim_port.hpp"
+#include "valid/json.hpp"
 #include "valid/profile.hpp"
+#include "valid/service.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <functional>
 #include <map>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -36,8 +42,8 @@ static int failures = 0;
 // A silent source with pictures of 16 x 16, so a minute takes no time.
 class Plain final : public source::Source {
 public:
-    Plain(int num, int den, double seconds) : seconds_(seconds) {
-        f_.width = f_.height = 16;
+    Plain(int num, int den, double seconds, int size = 16) : seconds_(seconds), pic_(static_cast<std::size_t>(size) * static_cast<std::size_t>(size), 16) {
+        f_.width = f_.height = size;
         f_.fps_num = num;
         f_.fps_den = den;
         f_.audio_channels = 2;
@@ -50,7 +56,7 @@ public:
         if (static_cast<double>(s_) / 48000 > seconds_) return u;
         if (static_cast<double>(k_) * f_.fps_den / f_.fps_num <= static_cast<double>(s_) / 48000) {
             u.kind = source::Unit::Kind::Frame;
-            u.frame = video::Frame{pic_.data(), 16, 16, 16};
+            u.frame = video::Frame{pic_.data(), f_.width, f_.height, f_.width};
             ++k_;
             return u;
         }
@@ -68,7 +74,7 @@ private:
     double seconds_;
     long long k_ = 0, s_ = 0;
     std::vector<double> a_;
-    std::vector<std::uint8_t> pic_ = std::vector<std::uint8_t>(256, 16);
+    std::vector<std::uint8_t> pic_;
 };
 
 struct Line {
@@ -202,6 +208,116 @@ static void line_stamps() {
     CHECK(l.n.incomplete == 6 && l.pictures + l.n.incomplete == l.n.pictures && l.jumps.empty() && l.worst_us < 0.01);
 }
 
+// ---- a source that changes its format --------------------------------------
+
+// One sender after another on the same flow, as after a take in a router.
+class Takes final : public net::Port {
+public:
+    explicit Takes(std::vector<std::unique_ptr<net::Port>> all) : all_(std::move(all)) {}
+    profile::InputFormat format() const override { return all_[0]->format(); }
+    std::string describe() const override { return "takes"; }
+    bool feed(net::Receiver& r) override {
+        if (!all_[now_]->feed(r)) ++now_;
+        return now_ < all_.size();
+    }
+
+private:
+    std::vector<std::unique_ptr<net::Port>> all_;
+    std::size_t now_ = 0;
+};
+
+struct Sent { int num, den, size; double seconds; };
+
+static void formats() {
+    const auto run = [](const char* name, const std::vector<Sent>& sent, std::function<void(long long, net::Picture&, net::Receiver&)> on_picture = {}) {
+        std::vector<std::unique_ptr<net::Port>> ports;
+        net::SimOptions o;
+        o.on_picture = std::move(on_picture);
+        for (const auto& s : sent) {
+            ports.push_back(std::make_unique<net::SimPort>(std::make_unique<Plain>(s.num, s.den, s.seconds, s.size), 2, o));
+            o.start_tai_s += 1001;   // the next grid point; the test's time does not matter
+        }
+        net::NetSource src(std::make_unique<Takes>(std::move(ports)));
+        std::vector<std::string> said;
+        auto f = src.format();
+        long long wrong = 0, pictures = 0;
+        double before = NAN;
+        for (;;) {
+            const auto u = src.next();
+            if (u.kind == source::Unit::Kind::End) break;
+            if (u.kind == source::Unit::Kind::Discontinuity) {
+                before = NAN;
+                if (u.format) { f = *u.format; said.push_back(f.video_key()); CHECK(src.format().video_key() == f.video_key()); }
+            } else if (u.kind == source::Unit::Kind::Frame) {
+                ++pictures;
+                wrong += u.frame.width != f.width || u.frame.height != f.height;
+                // After the first: a picture alone can't say its fraction.
+                if (!std::isnan(before) && !said.empty()) {
+                    const double d = (u.t_s - before) * f.fps();
+                    wrong += std::abs(d - std::round(d)) > 0.002;
+                }
+                before = u.t_s;
+            }
+        }
+        std::printf("%-34s %lld pictures, %lld wrong;", name, pictures, wrong);
+        for (const auto& s : said) std::printf(" %s", s.c_str());
+        std::printf("\n");
+        CHECK(wrong == 0);
+        return said;
+    };
+    using S = std::vector<std::string>;
+    const Sent a{60000, 1001, 16, 2}, b{60000, 1001, 32, 2};
+    CHECK(run("no change", {a, a}).empty());
+    CHECK((run("another size and back", {a, b, a}) == S{"32x32p59.94", "16x16p59.94"}));
+    CHECK((run("half the rate and back", {a, {30000, 1001, 16, 2}, a}) == S{"16x16p29.97", "16x16p59.94"}));
+    CHECK((run("59.94 to 60", {a, {60, 1, 16, 2}}) == S{"16x16p60.00"}));
+    CHECK((run("29.97, 23.98, 24, 25, 50", {a, {30000, 1001, 16, 2}, {24000, 1001, 16, 2}, {24, 1, 16, 2}, {25, 1, 16, 2}, {50, 1, 16, 2}}) ==
+           S{"16x16p29.97", "16x16p23.98", "16x16p24.00", "16x16p25.00", "16x16p50.00"}));
+    // Too short to be a change; and what is only lost or jittering is none.
+    CHECK(run("seven pictures of another", {a, {60000, 1001, 32, 0.11}, a}).empty());
+    CHECK(run("one in five lost", {a, a}, [](long long n, net::Picture& p, net::Receiver& r) { if (n % 5) r.picture(p); }).empty());
+    CHECK(run("one tick of jitter", {a, a}, [](long long n, net::Picture& p, net::Receiver& r) { p.rtp += n % 3 == 1; r.picture(p); }).empty());
+    CHECK((run("a change with pictures missing", {a, b}, [](long long n, net::Picture& p, net::Receiver& r) { if (n % 20 != 3) r.picture(p); }) == S{"32x32p59.94"}));
+}
+
+// 1080p59.94, then 720p59.94, then 1080p59.94 again; the sound 7 ms late.
+static void whole_service(const std::string& profiles) {
+    std::vector<std::unique_ptr<net::Port>> ports;
+    net::SimOptions o;
+    for (const char* name : {"1080p59.94", "720p59.94", "1080p59.94"}) {
+        gen::GeneratorConfig g;
+        g.format = gen::find_format(name);
+        g.audio.global_offset_ms = 7;
+        gen::LoopbackOptions lo;
+        lo.realtime = false;
+        lo.max_frames = 60 * 45;
+        ports.push_back(std::make_unique<net::SimPort>(std::make_unique<gen::LoopbackSource>(g, lo), 16, o));
+        o.start_tai_s += 1001;
+    }
+    net::NetSource src(std::make_unique<Takes>(std::move(ports)));
+    service::Config cfg;
+    cfg.profile_dir = profiles;
+    std::atomic<bool> stop{false};
+    std::ostringstream out;
+    CHECK(service::run(cfg, std::vector<source::Source*>{&src}, {&out}, stop).exit_code == 0);
+    std::map<std::string, int> locked;
+    std::vector<std::string> said;
+    double worst = 0;
+    std::istringstream is(out.str());
+    for (std::string l; std::getline(is, l);) {
+        const auto v = json::parse(l);
+        const auto type = v.string("type").value_or(""), text = v.string("text").value_or("");
+        if (type == "event" && text.find("input format changed to") != std::string::npos) said.push_back(text);
+        if (type != "measurement" || v.string("status") != "LOCKED") continue;
+        ++locked[v.string("format").value_or("") + (said.size() == 2 ? " again" : "")];
+        worst = std::max(worst, std::abs(v.number("raw_ms").value_or(1e9) - 6.9896));
+    }
+    for (const auto& s : said) std::printf("  %s\n", s.c_str());
+    for (const auto& [f, n] : locked) { std::printf("  %s: %d LOCKED readings\n", f.c_str(), n); CHECK(n >= 32); }
+    std::printf("  furthest from the direct reading: %.4f ms\n", worst);
+    CHECK(said.size() == 2 && locked.size() == 3 && worst < 0.005);
+}
+
 // ---- readings -------------------------------------------------------------
 
 struct Read {
@@ -271,6 +387,10 @@ int main(int argc, char** argv) {
         CHECK(r.lo > -0.0154 && r.hi < -0.0054);   // -0.0104 without a loss
     } else if (what == "stamps") {
         line_stamps();
+    } else if (what == "formats") {
+        formats();
+    } else if (what == "service") {
+        whole_service(dir);
     } else {
         return 2;
     }

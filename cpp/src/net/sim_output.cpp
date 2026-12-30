@@ -265,7 +265,6 @@ bool WirePort::feed(Receiver& r) {
         r.sound(p);
         return true;
     }
-    if (i.width != fmt_.width || i.height != fmt_.height) return true;   // not what this input is set to
     const auto w = static_cast<std::size_t>(i.width), h = static_cast<std::size_t>(i.height);
     const long rb = playout::v210_row_bytes(i.width);
     luma_.resize(w * h);

@@ -389,7 +389,7 @@ set_tests_properties(source_switch PROPERTIES RUN_SERIAL TRUE)
 
 add_executable(test_net_receiver tests/test_net_receiver.cpp)
 target_link_libraries(test_net_receiver PRIVATE valid_core)
-foreach(case clean faults stamps)
+foreach(case clean faults stamps formats service)
   add_test(NAME net_receiver_${case} COMMAND test_net_receiver "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles" ${case})
 endforeach()
 
