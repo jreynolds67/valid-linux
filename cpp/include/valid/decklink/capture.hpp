@@ -138,14 +138,6 @@ public:
     // again, for 15 s at most (an input with nothing on it is not resetting).
     // Any thread.
     bool resetting() const;
-    // The card can put displaced sound right (Input::restart_sound).
-    bool can_restart_sound() const { return input_->can_restart_sound(); }
-    // Does so while the input runs: the picture goes on, the sound is silent
-    // and back in its place within kSoundBackS. The stream time (as in
-    // Unit::t_s) at which it was switched; nullopt: it was not, `why` says so
-    // if that is a failure. Any thread.
-    std::optional<double> restart_sound_running(std::string& why);
-
     struct Stats {
         long long frames = 0, no_signal_frames = 0, dropped_overflow = 0, dropped_card = 0;
         long long audio_gaps = 0, reopens = 0, sound_restarts = 0;

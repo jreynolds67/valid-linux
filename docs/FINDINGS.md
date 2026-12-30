@@ -728,6 +728,9 @@ were not available to test.
 
 ## 6.9 DeckLink IP HD Optical: a short break displaces the sound (2026-12-24)
 
+*This version of VALID, for Linux, no longer checks or reopens an input because
+a reading moved. 6.9, 6.16, 6.19 and 6.21 describe the DeckLink version.*
+
 **The fault.** After an input was reopened, now and then every channel read
 the same few tens of milliseconds wrong, LOCKED, until something else
 restarted the input.
