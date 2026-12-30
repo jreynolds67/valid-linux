@@ -4,7 +4,7 @@ namespace valid::playout {
 
 const std::vector<Mode>& modes() {
     // HD, the formats the generator renders (spec 15.1). The
-    // appliance default is 1080p59.94 (ST 2110-20, DeckLink IP).
+    // appliance default is 1080p59.94 (ST 2110-20).
     static const std::vector<Mode> m = {
         {"1080p59.94", 1920, 1080, 60000, 1001, true}, {"1080p50", 1920, 1080, 50, 1, true},
         {"1080p29.97", 1920, 1080, 30000, 1001, true}, {"1080p25", 1920, 1080, 25, 1, true},

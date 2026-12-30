@@ -3,7 +3,7 @@
 //   valid generate [options] OUTPUT
 //
 // Needs no card; `valid analyze OUTPUT` measures the result. The generator
-// goes out of a DeckLink with "output" in the config of `valid run`.
+// goes out live with "output" in the config of `valid run`.
 #include "valid/gen/cli.hpp"
 
 #include <cmath>

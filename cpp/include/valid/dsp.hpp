@@ -1,7 +1,7 @@
 // DSP primitives for the VALID decoder.
 //
 // Self-contained (no third-party libraries) so the appliance build has no
-// dependencies beyond the DeckLink SDK. Each function documents the NumPy /
+// dependencies beyond the standard library. Each function documents the NumPy /
 // SciPy behaviour it reproduces, because the frozen Python reference
 // (spec 5.2c) is the acceptance oracle for this code.
 #pragma once

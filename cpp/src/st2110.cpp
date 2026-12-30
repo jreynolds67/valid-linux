@@ -405,7 +405,7 @@ Status no_input(std::string why) {
     s.why = std::move(why);
     s.text = "No 2110 input" + (s.why.empty() ? std::string() : " (" + s.why + ")");
     s.detail = s.text + ". The diagnostics line shows the PTP lock and the audio flow layout when the input is a "
-                        "DeckLink IP (ST 2110) card.";
+                        "card that reports its ST 2110 flows.";
     return s;
 }
 
@@ -572,7 +572,7 @@ std::string to_json(const Status& s) {
 std::string example_video_sdp(int width, int height, int fps_num, int fps_den, const std::string& address, int port,
                               const std::string& gm) {
     std::ostringstream s;
-    s << "v=0\r\no=- 1 0 IN IP4 192.168.10.20\r\ns=DeckLink IP video\r\nt=0 0\r\n"
+    s << "v=0\r\no=- 1 0 IN IP4 192.168.10.20\r\ns=example video\r\nt=0 0\r\n"
       << "m=video " << port << " RTP/AVP 96\r\nc=IN IP4 " << address << "/64\r\n"
       << "a=source-filter: incl IN IP4 " << address << " 192.168.10.20\r\n"
       << "a=rtpmap:96 raw/90000\r\n"
@@ -586,7 +586,7 @@ std::string example_video_sdp(int width, int height, int fps_num, int fps_den, c
 std::string example_audio_sdp(int channels, const std::string& channel_order, const std::string& address, int port,
                               const std::string& gm, double ptime_ms) {
     std::ostringstream s;
-    s << "v=0\r\no=- 2 0 IN IP4 192.168.10.20\r\ns=DeckLink IP audio\r\nt=0 0\r\n"
+    s << "v=0\r\no=- 2 0 IN IP4 192.168.10.20\r\ns=example audio\r\nt=0 0\r\n"
       << "m=audio " << port << " RTP/AVP 97\r\nc=IN IP4 " << address << "/64\r\n"
       << "a=source-filter: incl IN IP4 " << address << " 192.168.10.20\r\n"
       << "a=rtpmap:97 L24/48000/" << channels << "\r\n";

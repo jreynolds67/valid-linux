@@ -26,8 +26,7 @@
 //
 // T is the UTC at which the event frame starts leaving: from the card's
 // output RTP timestamps (PTP) if it gives them, otherwise from the
-// NTP-corrected process clock and the card's stream clock. The DeckLink IP HD
-// Optical gives none, so there it is NTP, also while the card is locked to PTP.
+// NTP-corrected process clock and the card's stream clock.
 //
 // T and the clock status are taken once per event, when its first slot
 // begins, and held through both slots that carry them (07 and 02 always

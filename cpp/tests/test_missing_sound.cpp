@@ -1,10 +1,8 @@
-// Sound a capture card left out for a picture or two (docs/FINDINGS.md 6.13):
+// Sound that an input did not get, for a picture or two (what the network
+// receiver makes of a loss: test_net_receiver.cpp):
 // silence takes its place, the reading goes on, and nothing is timed on it.
 //
 //   test_missing_sound <profiles dir>
-#include "valid/decklink/capture.hpp"
-#include "valid/decklink/mock.hpp"
-#include "valid/decklink/playout.hpp"
 #include "valid/gen/loopback.hpp"
 #include "valid/ingest.hpp"
 #include "valid/live.hpp"
@@ -121,56 +119,6 @@ static void anywhere(const std::string& profile) {
     }
 }
 
-// What the capture makes of it: one or two pictures are filled, three are a
-// break, and so is a fourth time within the minute.
-static void capture() {
-    decklink::MockOptions mo;
-    mo.realtime = false;
-    auto card = std::make_shared<decklink::MockCard>(mo);
-    decklink::CaptureOptions co;
-    co.card = card;
-    co.mode = "720p59.94";
-    co.block_when_full = true;
-    decklink::DeckLinkSource src(co);
-    decklink::PlayoutOptions po;
-    po.card = card;
-    po.preroll_frames = 8;
-    gen::GeneratorConfig c;
-    c.format = gen::find_format("720p59.94");
-    decklink::GeneratorOutput out(c, po);
-    const std::map<long long, int> lose{{100, 1}, {200, 2}, {300, 3}, {400, 1}, {500, 1}};
-    std::vector<std::size_t> missing;
-    std::vector<std::string> notes;
-    double next = -1;
-    bool contiguous = true, silent = true;
-    for (long long n = 0; n < 600;) {
-        const auto u = src.next();
-        if (u.kind == source::Unit::Kind::End) break;
-        if (u.kind == source::Unit::Kind::Frame) {
-            if (const auto it = lose.find(++n); it != lose.end()) card->lose_sound(it->second);
-        } else if (u.kind == source::Unit::Kind::Audio) {
-            contiguous = contiguous && (next < 0 || std::abs(u.t_s - next) < 1e-6);
-            next = u.t_s + double(u.audio.size()) / u.channels / 48000;
-            if (!u.missing) continue;
-            missing.push_back(u.missing);
-            const auto end = u.audio.begin() + std::ptrdiff_t(u.missing * std::size_t(u.channels));
-            silent = silent && std::all_of(u.audio.begin(), end, [](double x) { return x == 0; }) &&
-                     std::any_of(end, u.audio.end(), [](double x) { return x != 0; });
-        } else if (n > 50) {
-            notes.push_back(u.text);
-            next = -1;
-        }
-    }
-    for (const auto m : missing) std::printf("  filled %zu samples\n", m);
-    for (const auto& s : notes) std::printf("  %s\n", s.c_str());
-    CHECK(contiguous && silent);
-    // A picture has 800 or 801 samples, two have 1601 or 1602: 800.8 on average.
-    const auto pictures = [](std::size_t m, int n) { return std::abs(double(m) - 800.8 * n) < 1; };
-    CHECK(missing.size() == 3 && pictures(missing[0], 1) && pictures(missing[1], 2) && pictures(missing[2], 1));
-    CHECK(notes.size() == 2 && std::all_of(notes.begin(), notes.end(), [](const std::string& s) { return s.starts_with("audio packet time not contiguous"); }));
-    CHECK(src.stats().sound_filled == 3 && src.stats().audio_gaps == 2);
-}
-
 // A source that says it caught up: what waits in the queue is not delivered,
 // except the word of breaks before it.
 static void queue() {
@@ -181,7 +129,7 @@ static void queue() {
         std::atomic<bool> go{false};
         profile::InputFormat format() const override { return {}; }
         std::string describe() const override { return "script"; }
-        const char* source_class() const override { return "decklink"; }
+        const char* source_class() const override { return "st2110"; }
         source::Unit next() override {
             if (at == units.size()) return {};
             return units[at++];
@@ -228,7 +176,6 @@ static void queue() {
 int main(int argc, char** argv) {
     if (argc < 2) { std::fprintf(stderr, "usage: test_missing_sound <profiles dir>\n"); return 2; }
     queue();
-    capture();
     anywhere(std::string(argv[1]) + "/valid8_720p5994.json");
     if (failures) std::printf("%d failure(s)\n", failures);
     else std::printf("OK\n");

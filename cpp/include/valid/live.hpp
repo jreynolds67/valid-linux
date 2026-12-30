@@ -1,7 +1,7 @@
 // Live measurement loop (spec 5.3, 7): continuous analysis of a capture
 // stream, one measurement per channel per cycle.
 //
-// Input arrives as it would from the DeckLink: luma frames and interleaved
+// Input arrives as it would from the network: luma frames and interleaved
 // audio blocks, each with a hardware timestamp in seconds on one clock
 // (spec 5.4). Nothing here reads a host clock.
 //

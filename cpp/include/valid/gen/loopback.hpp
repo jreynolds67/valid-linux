@@ -1,8 +1,8 @@
 // In-app loopback: the generator routed straight into the reader (spec 15,
 // operator requirement for bench testing without hardware).
 //
-// LoopbackSource is a source::Source like FileSource or the DeckLink
-// binding. The reader sees only what that interface carries -- full-range
+// LoopbackSource is a source::Source like FileSource or the network
+// receiver. The reader sees only what that interface carries -- full-range
 // 8-bit luma frames, interleaved f64 audio and stream timestamps derived
 // from frame and sample indices -- so it must learn every offset from the
 // rendered signal alone. Nothing about the generator's settings crosses

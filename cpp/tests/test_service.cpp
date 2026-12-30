@@ -8,15 +8,13 @@
 // End-to-end, on the 720p reference through FileSource:
 //   - every output line is valid JSON with t and type; start first, stop last
 //   - every channel LOCKED; raw readings at the known reference value
-//   - a K_cal entry for the file source class is applied, one for decklink
+//   - a K_cal entry for the file source class is applied, one for st2110
 //     is not (spec 5.2a), and without an entry readings are UNCAL
 //   - a profile for another format is refused with exit code 3
 //   - a realtime run stops promptly on the stop flag
 
 #include "valid/calibration.hpp"
-#include "valid/decklink/capture.hpp"
-#include "valid/decklink/mock.hpp"
-#include "valid/decklink/playout.hpp"
+#include "valid/playout/generator_output.hpp"
 #include "valid/gen/loopback.hpp"
 #include "valid/json.hpp"
 #include "valid/ingest.hpp"
@@ -69,18 +67,18 @@ bool throws(const fs::path& cfg) {
 void test_formats_offered() {
     std::printf("formats a config can name\n");
     const auto d = tmp_dir();
-    const auto cfg = [&](const std::string& in, const std::string& out) {
-        write(d / "f.json", R"({"input":{"type":"decklink","device":"mock","mode":")" + in +
-            R"("},"output":{"type":"decklink","device":"mock","format":")" + out + R"("},"profile_dir":"."})");
+    const auto cfg = [&](const std::string& out) {
+        write(d / "f.json", R"({"input":{"type":"st2110","device":"sim-output"},"output":{"type":"st2110","device":"sim","format":")" + out +
+            R"("},"profile_dir":"."})");
         return throws(d / "f.json");
     };
     const auto loop = [&](const std::string& f) {
         write(d / "f.json", R"({"input":{"type":"generator","format":")" + f + R"("},"profile_dir":"."})");
         return throws(d / "f.json");
     };
-    for (const char* f : {"1080p59.94", "720p59.94", "1080i59.94"}) expect(!cfg(f, f), std::string(f) + " accepted");
+    for (const char* f : {"1080p59.94", "720p59.94", "1080i59.94"}) expect(!cfg(f), std::string(f) + " accepted");
     for (const char* f : {"1080p50", "720p50", "1080i50", "1080p25"})
-        expect(cfg(f, "1080p59.94") && cfg("1080p59.94", f) && loop(f), std::string(f) + " refused");
+        expect(cfg(f) && loop(f), std::string(f) + " refused");
     expect(!loop("1080p59.94"), "1080p59.94 loopback accepted");
 }
 
@@ -155,36 +153,16 @@ void test_config() {
     write(d / "k.json", R"({"input":{"path":"x"},"profile":"p","clock":{"ntp_server":"time.apple.com","interval_s":32}})");
     const auto k = service::load_config((d / "k.json").string());
     expect(k.clock.ntp_server == "time.apple.com" && k.clock.interval_s == 32 && k.clock.max_delay_ms == 250, "clock settings");
-    write(d / "m1.sdp", "v=0\r\ns=x\r\nm=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/8\r\n");
-    write(d / "m.json", R"J({"input":{"type":"decklink","device":"mock","mock_st2110":{"ptp_locked":false,
-        "margin_ns":-7,"channel_order":"SMPTE2110.(51,ST)","audio_sdp_files":["m1.sdp"]}},"profile":"p"})J");
-    const auto m0 = service::load_config((d / "m.json").string());
-    const auto& m = m0.inputs[0];
-    expect(m.decklink_mock_ip && !m.decklink_mock_ip->ptp_locked && m.decklink_mock_ip->margin_ns == -7 &&
-               m.decklink_mock_ip->channel_order == "SMPTE2110.(51,ST)" && m.decklink_mock_ip->audio_sdps.size() == 1 &&
-               m.decklink_mock_ip->audio_sdps[0].find("L24/48000/8") != std::string::npos,
-           "mock_st2110 settings and SDP files");
-    write(d / "m2.json", R"({"input":{"type":"decklink","device":"0","mock_st2110":true},"profile":"p"})");
-    expect(throws(d / "m2.json"), "mock_st2110 on a real device refused");
-    write(d / "m3.json", R"({"input":{"type":"decklink","device":"mock","mock_st2110":{"audio_sdp_files":["none.sdp"]}},"profile":"p"})");
-    expect(throws(d / "m3.json"), "missing SDP file refused");
-    // Two inputs (dual-input analysis): "inputs", the second a delayed tap of the mock.
-    write(d / "two.json", R"({"inputs":[{"type":"decklink","device":"mock"},
-        {"type":"decklink","device":"mock","mock_delay_frames":2,"mock_audio_delay_ms":3.5}],"profile":"p"})");
+    write(d / "two.json", R"({"inputs":[{"type":"st2110","device":"sim-output"},{"type":"st2110","device":"sim-output","channels":8}],
+        "output":{"type":"st2110","device":"sim"},"profile":"p"})");
     const auto two = service::load_config((d / "two.json").string());
-    expect(two.inputs.size() == 2 && two.inputs[1].index == 1 && two.inputs[1].mock_delay_frames == 2 &&
-               two.inputs[1].mock_audio_delay_ms == 3.5 && two.inputs[0].mock_delay_frames == 0,
-           "inputs list with a delayed mock tap");
+    expect(two.inputs.size() == 2 && two.inputs[1].index == 1 && two.inputs[1].net_channels == 8 && two.inputs[0].net_channels == 16, "inputs list");
     write(d / "two1.json", R"({"input":{"path":"x"},"inputs":[{"path":"y"}],"profile":"p"})");
     expect(throws(d / "two1.json"), "input and inputs together refused");
     write(d / "two2.json", R"({"inputs":[{"path":"x"},{"path":"y"},{"path":"z"}],"profile":"p"})");
     expect(throws(d / "two2.json"), "three inputs refused");
-    write(d / "two3.json", R"({"inputs":[{"type":"generator"},{"type":"decklink","device":"mock"}],"profile":"p"})");
+    write(d / "two3.json", R"({"inputs":[{"type":"generator"},{"type":"st2110","device":"sim"}],"profile":"p"})");
     expect(throws(d / "two3.json"), "in-app loopback with a second input refused");
-    write(d / "two4.json", R"({"input":{"type":"decklink","device":"mock","mock_delay_frames":1},"profile":"p"})");
-    expect(throws(d / "two4.json"), "mock delay on input 1 refused");
-    write(d / "two5.json", R"({"inputs":[{"path":"x"},{"type":"decklink","device":"0","mock_delay_frames":1}],"profile":"p"})");
-    expect(throws(d / "two5.json"), "mock delay on a real device refused");
     write(d / "k0.json", R"({"input":{"path":"x"},"profile":"p","clock":{"ntp_server":"","fallback_server":""}})");
     expect(service::load_config((d / "k0.json").string()).clock.ntp_server.empty(), "ntp_server \"\" turns NTP off");
     write(d / "clock_settings.json", R"({"ntp_server":"ntp.plant.local","fallback_server":""})");
@@ -193,12 +171,6 @@ void test_config() {
                ks.web.clock_config_primary == "time.apple.com" && ks.web.clock_file == (d / "clock_settings.json").string(),
            "servers saved from Settings win over the config's");
     fs::remove(d / "clock_settings.json");
-    write(d / "s0.json", R"({"input":{"type":"decklink","device":"0"},"profile":"p"})");
-    const auto s0 = service::load_config((d / "s0.json").string());
-    write(d / "s2.json", R"({"input":{"type":"decklink","device":"0"},"profile":"p","startup":{"routes_file":""}})");
-    expect(s0.inputs[0].decklink_routes_file == (d / "input_routes.json").string() && two.inputs[0].decklink_routes_file.empty() &&
-               service::load_config((d / "s2.json").string()).inputs[0].decklink_routes_file.empty(),
-           "what an input was connected to: kept next to the config, for a real card only, can be turned off");
     write(d / "b9.json", R"({"input":{"path":"x"},"profile":"p","clock":{"ntp_server":"x","interval_s":0}})");
     expect(throws(d / "b9.json"), "clock interval_s 0 refused");
 }
@@ -207,12 +179,12 @@ void test_calibration() {
     std::printf("calibration store\n");
     const auto d = tmp_dir();
     write(d / "cal.json", R"({"entries":[
-        {"format":"1920x1080p59.94","source":"decklink","k_cal_ms":1.5},
+        {"format":"1920x1080p59.94","source":"st2110","k_cal_ms":1.5},
         {"mode":"VALID","format":"1280x720p59.94","source":"file","k_cal_ms":0.25}]})");
     const auto s = calibration::load((d / "cal.json").string());
-    expect(s.find("VALID", "1920x1080p59.94", "decklink")->k_cal_ms == 1.5, "exact match found");
-    expect(!s.find("VALID", "1920x1080p59.94", "file"), "decklink K_cal not applied to a file source");
-    expect(!s.find("VALID", "1920x1080p50.00", "decklink"), "no transfer between formats");
+    expect(s.find("VALID", "1920x1080p59.94", "st2110")->k_cal_ms == 1.5, "exact match found");
+    expect(!s.find("VALID", "1920x1080p59.94", "file"), "st2110 K_cal not applied to a file source");
+    expect(!s.find("VALID", "1920x1080p50.00", "st2110"), "no transfer between formats");
     expect(calibration::load((d / "absent.json").string()).entries.empty(), "missing store: everything UNCAL");
     write(d / "badcal.json", R"({"entries":[{"format":"x","k_cal_ms":1}]})");
     bool threw = false;
@@ -339,7 +311,7 @@ bool test_end_to_end(const fs::path& root) {
     std::printf("end to end (720p reference)\n");
     const auto d = tmp_dir();
     write(d / "cal_file.json", R"({"entries":[
-        {"format":"1280x720p59.94","source":"decklink","k_cal_ms":9.9},
+        {"format":"1280x720p59.94","source":"st2110","k_cal_ms":9.9},
         {"format":"1280x720p59.94","source":"file","k_cal_ms":0.45}]})");
     auto cfg = [&](const std::string& name, const std::string& extra, bool realtime, const fs::path& profile = {}) {
         json::Object in;
@@ -361,7 +333,7 @@ bool test_end_to_end(const fs::path& root) {
     expect(a.all_valid && !a.lines.empty(), "every line is JSON with t and type (" + std::to_string(a.lines.size()) + " lines)");
     expect(a.lines.front().string("type") == "start" && a.lines.back().string("type") == "stop", "start first, stop last");
     expect(a.sum.exit_code == 0 && a.lines.back().string("reason") == "end of file", "ends at end of file, exit 0");
-    expect(a.lines.front().number("k_cal_ms") == 0.45, "file-class K_cal selected; decklink entry ignored");
+    expect(a.lines.front().number("k_cal_ms") == 0.45, "file-class K_cal selected; st2110 entry ignored");
     int n = 0;
     bool cal_ok = true, label_ok = false;
     for (const auto& l : a.lines) {

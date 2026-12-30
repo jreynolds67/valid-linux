@@ -1,10 +1,10 @@
 # Install and run
 
 The product is one C++20 program, `valid` (in `cpp/`): the measurement
-service with its built-in web UI, DeckLink capture and generator playout,
-file analysis and the generator. **Windows is the appliance target** (spec
-§5.1). macOS is the development and test platform. Linux builds and passes
-the tests too.
+service with its built-in web UI, ST 2110 input and output (simulated so far),
+file analysis and the generator. **Linux is the target**, with a plain network
+card. It also builds and passes the tests on Windows and macOS. How to set the
+appliance up on Linux is written when the card is in.
 
 The retired Python code is kept, frozen, in `python_deprecated/`. It is only
 needed to export the C++ acceptance vectors (see "Tests" below) and for the
@@ -16,31 +16,24 @@ old offline file tools. It is not part of the appliance.
 |---|---|---|---|
 | Compiler | Visual Studio 2022 or 2026 Build Tools, "Desktop development with C++" (includes CMake) | Xcode command-line tools (Apple clang) + CMake | GCC 11+ or Clang 14+, CMake ≥ 3.20 |
 | ffmpeg / ffprobe on PATH | `winget install -e --id Gyan.FFmpeg` | `brew install ffmpeg` | `apt install ffmpeg` |
-| DeckLink | Desktop Video (pin the version, below) | Desktop Video, optional | Desktop Video, optional |
 | Python 3.10+ (tests only) | `winget install -e --id Python.Python.3.12` | `brew install python` | `apt install python3-venv` |
 
 `valid` needs ffmpeg for every file input: `valid run` with a file,
-`valid analyze` and `valid generate`. DeckLink capture and the in-app
+`valid analyze` and `valid generate`. The simulated network and the in-app
 generator loopback do not.
-
-The DeckLink SDK headers are vendored in `cpp/third_party/decklink` (see
-its README for the licence), so nothing else is needed to build the card
-binding. Without Desktop Video installed, `valid devices` reports "no
-DeckLink driver" and lists only the software mock card.
 
 ## Build
 
 ```sh
-git clone https://github.com/jreynolds67/validanalyzer.git
-cd validanalyzer
+git clone https://github.com/jreynolds67/valid-linux.git
+cd valid-linux
 cmake -S cpp -B build/cpp -DCMAKE_BUILD_TYPE=Release
 cmake --build build/cpp --config Release -j
 ```
 
 On Windows, run this from the "Developer PowerShell" of Visual Studio (a
 plain PowerShell has no `cmake`); the binary is
-`build\cpp\Release\valid.exe`. The DeckLink binding is built by default on
-Windows. Elsewhere, add `-DVALID_DECKLINK=ON` to build it.
+`build\cpp\Release\valid.exe`.
 
 ## Run
 
@@ -48,10 +41,9 @@ Windows. Elsewhere, add `-DVALID_DECKLINK=ON` to build it.
 build/cpp/valid run --config config/valid.loopback.example.json   # generator looped into the reader
 # then open http://127.0.0.1:8080/
 build/cpp/valid run --config config/valid.example.json            # a file input (edit the path)
-build/cpp/valid run --config config/valid.decklink-mock.example.json  # generator -> mock card -> reader
+build/cpp/valid run --config config/valid.st2110-loop.example.json # generator -> simulated network -> reader
 build/cpp/valid analyze media/valid_ref_720p5994.mov --log         # one recording, summary
 build/cpp/valid generate --offset-ms 12.5 out.mov                 # render the generator signal
-build/cpp/valid devices                                           # DeckLink devices
 build/cpp/valid --help
 ```
 
@@ -99,46 +91,11 @@ in separately:
 - `glass_ref.mov`, `Glass through camera.mov`: MatchBox Glass recordings
   (`glass_ref`, `glass_camera`)
 
-## Windows appliance setup
-
-**Windows 10/11 IoT Enterprise LTSC** if you can license it (no feature
-updates, ten-year servicing), otherwise Windows 11 Pro. Either way:
-
-- **Windows Update:** defer feature updates, and set a maintenance window
-  so that a restart never lands mid-measurement. The settings below survive a
-  restart, but a feature update can reset them, so check them after one.
-- **Power plan:** High (or Ultimate) Performance. Never sleep, and never turn
-  off the PCIe link.
-- **SysMain: turn it off** (Services › SysMain › Startup type *Disabled*,
-  then *Stop*). Every 15 minutes its memory work slows the copies to the card,
-  and with two inputs that tears the received sound. With it off, an hour ran
-  clean (`docs/FINDINGS.md` 6.8).
-- **Fast Startup: turn it off** (Power Options › Choose what the power buttons
-  do). With it, Windows carries its up time through a shut down, and VALID's
-  wait after a PC start (README, `startup`) does not happen.
-- **Defender:** exclude the program, log and Blackmagic folders from
-  real-time scanning. Scheduled scans have not been tested beside a running
-  card.
-- **Nothing heavy beside it.** Builds, the test suite or another capture
-  program on the same PC cost VALID frames and sound. Stop VALID before
-  building or testing there.
-- **Desktop Video:** 16.6 is the version everything here was measured with.
-  Install it from Blackmagic, then **pin the version** (spec §13). §8.1
-  requires recalibration after any driver change, so record the version with
-  each stored K_cal.
-- **ST 2110 (DeckLink IP):** network, PTP and stream (SDP/NMOS) setup belongs
-  to the driver (*Blackmagic Desktop Video Setup*), not to VALID. Check that
-  **every audio channel you need arrives on the input**.
-- **PTP:** the card locks only if two of its settings match the network, the
-  **domain** and the **announce interval**. On the first appliance both differed
-  from the network's, and the card never locked until they were changed.
-  Desktop Video Setup 16.6 showed no field for the domain; it was set through
-  the driver (SDK). Both settings survive a restart. The web page's 2110 line shows the
-  lock.
+## Running it all the time
 
 ### Start at boot and restart on failure
 
-`valid run` keeps going through most faults on its own: a DeckLink input
+`valid run` keeps going through most faults on its own: a network input
 that is missing at start or fails mid-run is re-opened every 5 s (the UI
 shows NO_INPUT with the reason), a stalled input shows NO_INPUT within
 2 s, and the log file rotates daily (see below). A crash or a killed
@@ -199,26 +156,11 @@ channel input writes about 160 MB a day. If the log cannot be written (a
 full disk), the UI's event list and every status line say so
 (`log_error`), and writing resumes by itself once there is room.
 
-Offsets are taken from the card's hardware timestamps, never from the PC
-clock (spec §5.4), so an ordinary delay in Windows does not move a reading. A
-long one can still do harm on the DeckLink IP HD Optical: a late callback
-loses a frame of sound, and a slow picture copy can put received sound out of
-place (`docs/FINDINGS.md` 6.8, 6.12 and 6.13). VALID guards against both, but the
-settings above are what keeps them rare.
+Offsets are taken from the RTP timestamps, never from the PC clock (spec §5.4),
+so a delay in the operating system does not move a reading.
 
-## Status of live capture
-
-DeckLink capture and playout are tested end to end through the software
-mock card, and CI compiles the SDK binding on Windows and macOS. They have
-run on a DeckLink IP HD Optical (Desktop Video 16.6) since
-2026-12-23: a plant ST 2110 source in, and the generator looped from the
-card's output to its input. That card refused 40 and 60
-frames queued ahead at 1080p59.94 and 30 in 1080i, so `valid` queues at most
-half a second whatever `preroll_frames` says. Calibration (`K_cal`) has
-not been measured yet, so the UI shows readings as UNCAL: each row shows its
-channel's raw reading, which includes the card's own offset (0.73 to 0.79 ms
-from output to input, about 0.64 ms of it on the input; `docs/FINDINGS.md`
-6.11).
+Nothing is calibrated yet (`K_cal`), so the UI shows readings as UNCAL: each row
+shows its channel's raw reading.
 
 ## Retired Python tools (optional)
 

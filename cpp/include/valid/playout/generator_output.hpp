@@ -52,7 +52,7 @@ struct PlayoutOptions {
     // clock (Output::stream_time_s), read against UTC once a second. A card
     // that does not give it: playback start + k frames, corrected from when
     // it reports frames done. One that gives output RTP timestamps: from
-    // those, on PTP (the DeckLink IP HD Optical does not).
+    // those, on PTP.
     std::function<std::int64_t()> utc_now;
     std::function<utc::Quality()> utc_quality;
     // Local time less UTC, for the timecode; default timecode::local_offset_s.
@@ -93,7 +93,6 @@ public:
         long long scheduled = 0, displayed = 0, late = 0, dropped = 0;
         std::string error;       // the output has stopped on this; it is started again until it runs
         long long refused = 0;   // pictures the card did not take, one here and there: its last one stays on
-        bool stream_off = false; // it runs, but the card refused to switch its stream on: tried again
         bool timecode_refused = false;   // wanted, but the card does not send it: tried again
         long long reopens = 0;   // times it was started again
         std::string reopen_reason;   // the last time's
@@ -101,7 +100,6 @@ public:
         // or the process clock; and frame 0's UTC either way.
         bool qr_time_ptp = false;
         std::int64_t qr_utc_frame0_ns = 0;
-        SendStats send;
     };
     Stats stats() const;
 
@@ -123,7 +121,6 @@ private:
     void play(Output& out);          // pre-roll and start, from frame 0
     void close();                    // feeder thread: the output, its counts are kept
     bool open_again();               // feeder thread: the same from the start; false: ends
-    void switch_on(Output& out);     // its stream; stats_.stream_off if the card refuses
     void schedule(std::int64_t k);  // feeder thread only
 
     PlayoutOptions opt_;
@@ -131,8 +128,6 @@ private:
     // The feeder thread's once it runs; it changes it under out_m_.
     std::unique_ptr<Output> out_;
     mutable std::mutex out_m_;
-    SendStats closed_;                     // counts of the outputs closed so far (out_m_)
-    std::optional<std::chrono::steady_clock::time_point> switch_on_at_;   // the next try, once refused
     int refused_in_a_row_ = 0;
     bool playing_ = false;                 // feeder thread, once it runs
 
@@ -175,7 +170,7 @@ private:
     // late by the card's completion latency, which is unknown; so only
     // their change is used: start anchor + (estimate now - estimate when
     // following began). Followed once 10 s of completions run at real
-    // time (within 0.1 %; a mock card running faster is not), from 3 s
+    // time (within 0.1 %; a simulated one running faster is not), from 3 s
     // after start, so 13 s in. 0 = not yet.
     // Used only when the card does not give its stream time (frame0_utc()).
     static constexpr std::int64_t kUtcSlackNs = 200'000;        // re-anchor past this
@@ -190,7 +185,7 @@ private:
     std::atomic<std::int64_t> clk_frame0_{0};
     // Frame 0's UTC from the card's stream clock: now, less where playback
     // is. The card starts at its next frame slot, up to a frame after the
-    // start call (1-17 ms measured on the DeckLink IP HD Optical), so the
+    // start call (1-17 ms measured on a DeckLink IP HD Optical), so the
     // time of that call is not when frame 0 left. nullopt: card gives none.
     std::optional<std::int64_t> frame0_utc();
     std::array<std::uint8_t, 2> qr_status_{0x00, 0x80};

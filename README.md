@@ -1,8 +1,14 @@
 # VALID / Matchbox Glass Lip-Sync Analyzer
 
 Measures audio-to-video timing offset per channel (16 channels) from
-VALID/GLITS-family SDI test signals and Hitomi Matchbox Glass camera feeds,
-captured via a Blackmagic DeckLink.
+VALID/GLITS-family test signals and Hitomi Matchbox Glass camera feeds, over
+SMPTE ST 2110.
+
+This is the Linux version, for a plain network card. The network input and
+output are simulated so far; the real card comes next. The version for a
+Blackmagic DeckLink on Windows is
+[validanalyzer](https://github.com/jreynolds67/validanalyzer), and what that
+card taught is in [`docs/DECKLINK_FINDINGS.md`](docs/DECKLINK_FINDINGS.md).
 
 - **Specification:** [`docs/ANALYZER_SPEC.md`](docs/ANALYZER_SPEC.md)
 - **Measured findings:** [`docs/FINDINGS.md`](docs/FINDINGS.md) — where the
@@ -28,41 +34,20 @@ The reference material is a 720p59.94 capture and two 1080p re-renders of it
 |---|---|
 | M2 characterization — audio | Done. Reproduces the spec's frequency table, cycle period, gap geometry and leg assignment from the reference recording. |
 | M2 characterization — video | Done. Auto-acquires clock geometry, detects the flash vertex, tracks the hand at 1.5000°/frame, and verifies the §3.4 decode rule to 0.47 ms. |
-| M1 capture + recorder | Capture and generator playout written against the DeckLink SDK 16.6 (`cpp/src/decklink`), tested end to end through a software mock card, and run on a DeckLink IP HD Optical (ST 2110 in, generator out) since 2026-12-23; not yet calibrated. Recorder not started. |
+| M1 capture | ST 2110 receiver (`cpp/src/net`), with a simulated network: sound and pictures placed by their RTP numbers and timestamps, lost sound marked, format changes followed, 1080i by field. No real network card yet. |
 | M3 decoders — Python reference | Done and **frozen** (2026-12-05, spec §5.2c). Kept as the oracle for the C++ port and as the file toolkit; not extended further. |
 | User interface | Web UI served by `valid run` (spec §9.1–9.2): live channel view, events, UNCAL handling, live preview with geometry overlay, and a controls framework (restart, log marker, coherence reference), with every page choosing its own input. The Python desktop GUI (`python_deprecated/filemode/gui`) is retired. |
 | File input mode | Done in C++ (`valid run` with a file input, `valid analyze`). The Python file tools are kept, frozen, in `python_deprecated/filemode/`. |
 | M3 decoders — C++ port | Done (`cpp/`): audio decoder, video decoder (clock acquisition, per-frame features, flash, hand tracking) and offset assembly. Every channel reading matches the frozen Python reference to the printed precision on the production reference and synthetic cases. |
-| M4 — live loop (C++) | In progress. Done: profile/format check (refuses a mismatched input), the live measurement loop (`valid::live::Analyzer`: acquisition → per-frame features → sliding-window hand fit → per-cycle pairing → rolling median with step reset; resets on any timestamp discontinuity), replay-tested against the batch reference (every cycle reproduced, per-cycle delta within 13 µs). Hand fit now models clock eccentricity (spec §6.6 step 4). 1080p59.94: profile scaled from 720p (unverified); the upscaled reference measures from raw pixels within 0.05 ms of 720p (spec §3.5). CLI service `valid run` with JSON-lines log, K_cal store (UNCAL until calibrated), file input (realtime/loop), DeckLink input (in use on a DeckLink IP HD Optical since 2026-12-23), embedded web UI. Next: `valid calibrate`. |
-| M8 — generator (C++) | In progress (`cpp/src/gen`, `valid::gen`). Done: 16-channel tone sequence with keyable global and per-channel offsets, clock (open ring, white glowing borders, hand with a dissolving tail) and the seven-frame black crosshair epoch flash, both fitted to the 1080p reference; SMPTE RP 198 pathological background by default; ident text from any TTF/OTF font; file output (`valid generate`); in-app loopback into the reader (`"input": {"type": "generator"}`). The C++ analyzer recovers injected offsets to ≤ 0.021 ms differentially, from files and through the loopback. Also done: DeckLink playout (in use on the card since 2026-12-23), loopback self-calibration at start, BLITS roles, voice idents and a MatchBox-style QR beacon. Next: show whether the output is locked to house reference. |
+| M4 — live loop (C++) | In progress. Done: profile/format check (refuses a mismatched input), the live measurement loop (`valid::live::Analyzer`: acquisition → per-frame features → sliding-window hand fit → per-cycle pairing → rolling median with step reset; resets on any timestamp discontinuity), replay-tested against the batch reference (every cycle reproduced, per-cycle delta within 13 µs). Hand fit now models clock eccentricity (spec §6.6 step 4). 1080p59.94: profile scaled from 720p (unverified); the upscaled reference measures from raw pixels within 0.05 ms of 720p (spec §3.5). CLI service `valid run` with JSON-lines log, K_cal store (UNCAL until calibrated), file input (realtime/loop), simulated ST 2110 input, embedded web UI. Next: `valid calibrate`. |
+| M8 — generator (C++) | In progress (`cpp/src/gen`, `valid::gen`). Done: 16-channel tone sequence with keyable global and per-channel offsets, clock (open ring, white glowing borders, hand with a dissolving tail) and the seven-frame black crosshair epoch flash, both fitted to the 1080p reference; SMPTE RP 198 pathological background by default; ident text from any TTF/OTF font; file output (`valid generate`); in-app loopback into the reader (`"input": {"type": "generator"}`). The C++ analyzer recovers injected offsets to ≤ 0.021 ms differentially, from files and through the loopback. Also done: output on the simulated network, loopback self-calibration at start, BLITS roles, voice idents and a MatchBox-style QR beacon. Next: show whether the output is locked to house reference. |
 | M5–M7 | Not started |
 
 ### Known issues and next steps
 
-- **Not calibrated on the card.** Looped from output to input, the DeckLink
-  IP HD Optical reads 0.73 to 0.79 ms in every format. That is the card's own
-  and stays in every reading until `K_cal` is measured (`docs/FINDINGS.md`
-  6.11).
-- **The card disturbs received sound in several ways** and reports none of
-  them: a repeated packet two to three times a second, sound put out of place
-  by a short break, by a badly timed picture copy, by the other input joining the
-  same stream or from the launch, and
-  once in a while a slip of about a second (6.16), which VALID is now built to
-  catch but has not met again on the card. The picture can hold a few old rows
-  as well (6.20).
-  `docs/FINDINGS.md` 6.8 to 6.23 has what was measured, what VALID does about
-  each, and what is still not explained.
-- **Two inputs leave the appliance PC little room** (Xeon E5-1650 v3). A
-  heavy program beside VALID makes it withhold both readings until it stops.
-- **Latency on the card is low for a source off house timing,** by up to one
-  frame and without a warning; lip sync is right (`docs/FINDINGS.md` 6.11).
-- **The card's own output carries RTP timestamps about 4 s old** (6.11). VALID
-  does not use them; a receiver that goes by them may have trouble. On this
-  card, do not mix that output's sound or picture with another source in one
-  input: such a reading is roughly 16 to 45 ms off (6.22). Two plant sources mix
-  correctly.
-- **No long run on the card yet.** The 24 h soak (spec §11 item 1) is still
-  to do.
+- **No real network card yet.** Input and output run on a simulated network.
+- **Not calibrated.** Every reading is raw until `K_cal` is measured.
+- **No long run yet.** The 24 h soak (spec §11 item 1) is still to do.
 - **Brief NO TONE on channels 13 and 15 after a file loop.** Seen once.
   Likely cause (fixed Dec 2026): silence was decided on the first audio
   packet after a reset, which can fall inside a gap. Not reproduced since.
@@ -79,9 +64,8 @@ Next steps (not yet prioritized):
 
 1. **`valid calibrate`**: measure and store K_cal per format and input type,
    with a web UI page, so the UI shows real offsets instead of UNCAL.
-2. **A long run on the card**, a day or more, one and two inputs.
-3. **Reference status**: show whether the card's output is locked to house
-   reference (spec §15.3).
+2. **The real network card**: receiving, then sending, against the PTP clock.
+3. **A long run**, a day or more, one and two inputs.
 
 ## Setup
 
@@ -124,8 +108,7 @@ ctest --test-dir build/cpp --output-on-failure
 
 The tests need `ffmpeg` and `curl` on PATH. The full run takes about 10 minutes on a laptop, mostly the loopback, generator round trip and
 vector tests. Media tests skip without `media/`; CI runs the rest on Linux
-and Windows, shared out over several machines (`.github/workflows/ctest.yml`),
-and builds for macOS after each merge (`decklink-build.yml`).
+and Windows, shared out over several machines (`.github/workflows/ctest.yml`),.
 
 ### The `valid` command
 
@@ -163,11 +146,7 @@ common settings. Settings it leaves out:
   (`blits` default, `glits`, `blank`, `bounce`, `off`; the older
   `blits_ring: false` means `blank`), `edge_markers` (default true; older
   name `edge_dashes`), `invert_channels` (`[2, 5]`); `output.preroll_frames`
-  (how many frames are queued ahead, at most half a second of them);
-  `output.send` (`"auto"`, `"scheduled"` or `"timed"`): how pictures are handed
-  to the card. `"auto"` times each one itself on an ST 2110 card, where
-  scheduled playback can disturb the sound of a second input
-  (`docs/FINDINGS.md` 6.8), and schedules them on others.
+  (how many frames are queued ahead, at most half a second of them).
 - Generator `voice`: spoken idents between runs of tone, as on a MatchBox
   (manual §7.2.2-7.2.4). `{"enabled": true, "tone_length_s": 48,
   "common_intro": true, "stagger": true, "lfe_sub": true, "intro": [4 texts], "group": [16 of
@@ -203,10 +182,8 @@ The rest, with their defaults:
 | `level_dbfs` (generator) | -20 | Tone level, -30 to -12 dBFS. |
 | `offset_ms`, `channel_offsets_ms` (generator) | 0 | Delay for all channels and extra ones by channel (`{"3": 12.5}`), up to ±6000 ms together. |
 | `default_idents`, `show_qr` (generator) | true | The built-in text lines (they need `font`) and the QR code. |
-| `timecode` (`output` only) | false | Time-of-day timecode in the output's ancillary data (ST 2110-40, or SDI VANC); see below. |
+| `timecode` (`output` only) | false | Time-of-day timecode in the output's ancillary data (ST 2110-40; the simulated network only notes it); see below. |
 | `input.max_frames` (loopback) | 0 | Stop after so many frames; 0: never. For tests. |
-| `mock_delay_frames`, `mock_audio_delay_ms` | 0 | Second input on device `"mock"` only: its picture and sound this late. |
-| `mock_st2110` | false | Device `"mock"` only: it acts as an ST 2110 card. `true`, or an object with `ptp_locked`, `margin_ns`, `grandmaster`, `channel_order`, `ptime_ms` and `audio_sdp_files`. |
 
 ### Simulated ST 2110 network (spec §5.2)
 
@@ -216,42 +193,19 @@ own output on the simulated network (`"output": {"type": "st2110", "device": "si
 and reads it back (`"input": {"type": "st2110", "device": "sim-output"}`).
 A real network card comes later.
 
-### DeckLink input and generator output (spec §5.2, §15.3)
-
-`"input": {"type": "decklink", "device": "0", "mode": "1080p59.94", "channels": 16}`
-captures from a card (the DeckLink IP HD Optical took 2, 8 and 16 channels
-and refused 4, 32 and 64); a top-level `"output": {"type": "decklink", "device": "0", ...}`
-plays the generator out (same generator settings as the loopback input).
-`valid devices` lists the devices and their ids. The device `"mock"` is a
-software card whose output is wired to its own input, so
-`config/valid.decklink-mock.example.json` runs generator → card → reader with
-no hardware, exercising everything but the SDK calls.
-
-Every launch on an ST 2110 card first sends about a second of black in another
-format (docs/FINDINGS.md 6.10).
-
-An ST 2110 card comes back from a restart of Windows with its output off and
-nothing connected to its inputs. VALID switches its output on at every start,
-keeps what each input was last connected to in `input_routes.json` next to the
-config, and connects it again if the card has nothing there. An input set to
-NC before a restart of Windows is therefore connected again too.
-`"startup": {"routes_file": ""}` turns that off (docs/FINDINGS.md 6.23).
+The output takes the same generator settings as the loopback input.
 
 `"timecode": true` in `output`, or Generator › Picture › Send timecode on the
-page, sends the time of day as SMPTE timecode in the ancillary data: on an
-ST 2110 card its ancillary stream (ST 2110-40) is switched on for it, and off
-at every start without it: the card keeps it on when VALID is ended hard. Its other
-streams are not touched by this. The time is that of the QR code's clock, in the PC's time zone. It is
-drop-frame at 29.97 and 59.94, which gains about 0.09 s a day, so like house
+page, gives every picture the time of day as SMPTE timecode, for the ancillary data
+(ST 2110-40; a real sender for it is still to come). The time is that of the QR
+code's clock, in the PC's time zone. It is drop-frame at 29.97 and 59.94, which gains about 0.09 s a day, so like house
 timecode it is jammed once a day: set to the exact time at the jam sync time
 (Settings › Clock, behind the generator password) and counted from there until
 the next one. With the jam time of the house
 timecode, the two agree all day. When summer time begins or ends the hour changes
 at that moment, not at the next jam. At 23.98 there is no drop-frame, so it falls
 3.6 s an hour behind the clock. At 59.94p two pictures share a frame number, VITC1 on the first and
-VITC2 on the second (ST 12-2). The page's switch lasts until VALID restarts. On the
-DeckLink IP sending it changes neither lip sync nor Latency (1080p59.94); what a
-receiver reads from it is not checked yet.
+VITC2 on the second (ST 12-2). The page's switch lasts until VALID restarts.
 
 Generator › Text › Timecode shows the same time in the picture (a font must be
 chosen). It is dragged and sized as the text lines, on a black box or with only an
@@ -263,30 +217,26 @@ in the picture, which a reader has to find the clock in. VALID's own leaves it o
 others are not tested. At 59.94p two pictures show the same frame number, as in the ancillary data. Files
 made by `valid generate` have none, since they have no time of day.
 
-`mode` is the format to start with. When the source changes its format and the
-card is given the new stream description, the input follows by itself. When it
-is not, the page says FORMAT_MISMATCH: route the source again
-(docs/FINDINGS.md 6.14).
+When the source changes its format, a network input follows by itself.
 
 For two inputs, give `"inputs"`, a list, instead of `"input"`. Each is measured
 in full; Video Timing compares them (Content), and the log has one line per
-input. With an output on the same card as well:
+input. With an output as well:
 
 ```json
 {
   "inputs": [
-    { "type": "decklink", "device": "0", "mode": "1080p59.94", "channels": 16 },
-    { "type": "decklink", "device": "1", "mode": "1080p59.94", "channels": 16 }
+    { "type": "st2110", "device": "sim-output", "channels": 16 },
+    { "type": "st2110", "device": "sim-output", "channels": 8 }
   ],
-  "output": { "type": "decklink", "device": "0", "format": "1080p59.94" },
+  "output": { "type": "st2110", "device": "sim", "format": "1080p59.94" },
   "profile_dir": "../docs/profiles",
   "log": { "file": "../logs/valid.jsonl" },
   "web": { "enabled": true }
 }
 ```
 
-The two can also be files or, on device `"mock"`, one generator seen over two
-paths. The in-app loopback (`"type": "generator"`) works alone only.
+The two can also be files. The in-app loopback (`"type": "generator"`) works alone only.
 
 Modes: 1080p59.94, 29.97, 24 and 23.98, 720p59.94 and 1080i59.94. The 25 and 50 Hz
 formats are refused in the config and by `valid generate` (`VideoFormat::offered`
@@ -299,73 +249,28 @@ can be sent, not read. Files work in 1080i too, written
 upper field first and read by their field order tag. The in-app loopback is
 progressive only.
 
-The SDK binding (`cpp/src/decklink/sdk_card.cpp`, the only file that includes
-Blackmagic headers) is built with `-DVALID_DECKLINK=ON`, the default on
-Windows; the headers are vendored in `cpp/third_party/decklink` (see its
-README for the licence). It also builds on macOS and Linux, where it loads
-Desktop Video at run time and reports "no DeckLink driver" without it.
-Capture is v210 + 16 × 32-bit audio at 48 kHz, stamped only with the card's
-stream clock. A full queue is emptied at once and counts as one discontinuity,
-rather than stalling the card; no-signal, format change, card frame drops,
-longer audio gaps and PTP loss of lock are also discontinuities. The sound of
-one or two pictures that the card leaves out is filled with silence instead
-(docs/FINDINGS.md 6.13). Up to 10 s of input can
-wait while the analysis is busy (acquiring 16 channels takes it several
-seconds), within an eighth of the machine's memory; `"analyzer":
-{"buffer_s": 20}` sets another length, within half of it. Readings run late
-by whatever is waiting until the analysis has caught up; the preview does not.
+Up to 10 s of input can wait while the analysis is busy (acquiring 16 channels
+takes it several seconds), within an eighth of the machine's memory;
+`"analyzer": {"buffer_s": 20}` sets another length, within half of it. Readings
+run late by whatever is waiting until the analysis has caught up; the preview
+does not.
 
-On an ST 2110 card the received sound can shift by itself after a break of a
-few milliseconds. So when every channel moves by the same 0.5 ms or more, the
-new reading is shown at once with a CHECKING mark, and about 10 s after the
-last change the reader switches the input's sound stream off and on. The last
-reading stays on show for those few seconds. The log then says "the move is
-real" or "the move was the card's doing", and in that case the reading is
-corrected. When the sound comes back at neither value ("the sound came back out
-of place"), or when all channels move by a multiple of 1.33 ms, as the card's
-own slips do ("of the card's blocks of sound: the inputs are reopened"),
-nothing is LOCKED until the inputs have been reopened, about 20 s later. That
-is done once a minute at most; a second such move within the minute gets only
-the check above (docs/FINDINGS.md 6.16).
+**Latency** is the time from the QR code's T to the arrival of the picture's
+first packet, so a picture on its way for no time reads about 0. A few
+hundredths of a ms below 0 are normal in the status and the log, which keep the
+reading as measured; the page shows 0 for anything below 0. More than 2 ms below
+0 means the clocks disagree (`clocks_disagree`): the page then shows 0 in amber
+with (0/5). When an input loses its signal, the source's name, Latency and
+Content are forgotten, since another source can come back; they return once the
+new one has been timed.
 
-When a clip jumps, a step of more than 100 ms right after it is shown at once
-but LOCKED only one cycle (4 s) later (docs/FINDINGS.md 6.17).
-
-Latency (QR T against the picture) times each captured frame from when its
-first line came in: the card calls back once the whole frame is in, so a
-frame duration is taken off the callback's host time. So is the handover,
-the time from the end of the frame to the callback: the card's hardware clock
-less its own time stamp of the frame (`first_line_ns()`, `card.hpp`), about
-2.0 ms with one input on the DeckLink IP HD Optical at 1080p59.94, and 3.8 ms
-on the second input when both run. It is left in on a card that gives no such
-stamp. An ST 2110 card also holds each picture one frame longer before it
-stamps it, and that frame comes off too. Packet captures of its own output in
-1080p59.94, 1080p29.97, 720p59.94 and 1080i59.94 showed that it leaves at the QR's
-T, so the frame is the input's; the loop read the same one frame in the other
-formats. The generator's QR counts from the card's own stream clock, so a
-loop reads about 0, and a source on house timing its real delay in whole
-frames. A few hundredths of a ms below 0 are normal in the status and the log,
-which keep the reading as measured; the page shows 0 for anything below 0. More
-than 2 ms below 0 means the clocks disagree (`clocks_disagree`): the page then
-shows 0 in amber with (0/5). The card puts the stamp
-on its own frame boundary, so a source that is not on house timing reads low
-by the time its pictures start after that boundary, up to one frame. Nothing
-the card passes on shows this, so VALID can neither correct it nor warn
-(`FINDINGS.md` 6.11). Lip sync is not affected. When an input loses its signal, the
-source's name, Latency and Content are forgotten, since another source can come
-back; they return once the new one has been timed.
-
-**Transport timing** (`cpp/include/valid/transport.hpp`): on an ST 2110
-card each captured frame's 90 kHz RTP timestamp (locked to PTP) is compared
+**Transport timing** (`cpp/include/valid/transport.hpp`): each received
+frame's 90 kHz RTP timestamp (locked to PTP) is compared
 with the SMPTE ST 2059 frame grid, and the web UI's Transport line shows
 where the source's frames start against house timing, as lines + pixels and
 µs (+ = late; resolution one 90 kHz tick, 11.1 µs). It does not include
-network delay. Inputs with no PTP clock (file, in-app loopback, SDI card)
-show "No PTP" with the reason on hover. The mock card models a 2110 card
-with `"mock_ptp_offset_us"` in the input (the source's offset from the
-grid). The DeckLink IP HD Optical (Desktop Video 16.6) returns no RTP
-timestamps through the SDK, so on that card the line shows "No PTP" and
-says why, even while the card is locked to PTP.
+network delay. Inputs with no PTP clock (file, in-app loopback)
+show "No PTP" with the reason on hover.
 
 ### Generator (spec §15)
 
@@ -688,8 +593,8 @@ constant when the video never moves.
 
 ## File input mode
 
-The analyzer accepts a media file as an input source, not only a DeckLink
-(spec §5.2a). This is the regression path, the development path (no
+The analyzer accepts a media file as an input source, not only the
+network (spec §5.2a). This is the regression path, the development path (no
 hardware needed), and the acceptance path — an operator can prove the
 instrument reads a known offset before trusting it on air.
 
@@ -712,7 +617,7 @@ both and isolates whether a *change* in offset is tracked correctly.
 Measured round-trip error on rendered ProRes: **0.0002 ms**.
 
 `K_cal` derived from a file is invalid for live capture and vice versa: a
-file source cannot observe DeckLink A/V skew or frame-timestamp semantics,
+file source cannot observe a live input's A/V skew or frame-timestamp semantics,
 which are the terms K_cal exists to absorb. A file reading 0.0 ms proves
 the decoder is correct, not that the instrument is calibrated.
 

@@ -167,7 +167,7 @@ int main(int argc, char** argv) {
         CHECK(std::abs(lo - want) < 0.005 && std::abs(hi - want) < 0.005);
         CHECK(net->number("sound_packets").value_or(0) > 300000 && net->number("sound_lost") == 0.0 && net->number("timestamp_jumps") == 0.0);
         CHECK(tr->string("state") == "MEASURING" && std::abs(tr->number("offset_us").value_or(1e9)) < 12);
-        // Pictures are taken for what they are: no frame is taken off, as for the DeckLink.
+        // Pictures are taken for what they are: no frame is taken off.
         const auto& row = s.find("video_timing")->find("inputs")->as_array()[static_cast<std::size_t>(n - 1)];
         std::printf("   latency %.3f ms, content %.3f ms\n", row.number("latency_ms").value_or(NAN), row.number("content_ms").value_or(NAN));
         CHECK(std::abs(row.number("latency_ms").value_or(1e9)) < 3.0);

@@ -20,13 +20,11 @@
 
 namespace valid::st2110 {
 
-// The card's PTP follower state (IDeckLinkStatus / IDeckLinkStatistics).
-// The DeckLink IP HD Optical (Desktop Video 16.6) answers "not implemented"
-// for the margin and the loss-of-lock count even while locked, so both stay
-// empty there. The margin's unit is taken to be ns and has never been checked.
+// The card's PTP follower state. What a card does
+// not report stays empty.
 struct Ptp {
     bool available = false;              // the card has a PTP clock at all (an IP card)
-    bool locked = false;                 // the card reports a grandmaster (SDK: no lock = no GM identity)
+    bool locked = false;                 // the card reports a grandmaster
     std::optional<long long> margin_ns;  // PTP DPLL margin of error; + = our clock ahead of the GM
     std::optional<long long> loss_of_lock;  // the card's count of PTP loss-of-lock events
     std::string grandmaster;             // GM clock identity, e.g. "08-00-11-FF-FE-21-E4-74"
@@ -48,9 +46,8 @@ struct CardReport {
     bool ip = false;          // false: an SDI card (no flows, no PTP)
     Ptp ptp;
     std::vector<RawFlow> flows;
-    // The card's own reading of the input audio channel-order
-    // (bmdDeckLinkStatusEthernetAudioInputChannelOrder); a fallback when
-    // the audio SDP has none.
+    // The card's own reading of the input audio channel-order; a fallback when the audio
+    // SDP has none.
     std::string audio_channel_order;
 };
 
@@ -136,9 +133,8 @@ Status summarize(const CardReport& r, int captured_channels = 0);
 // The status JSON object for /api/status and the log's status line.
 std::string to_json(const Status& s);
 
-// A plausible SDP for a flow, as a DeckLink IP card would publish it. The
-// mock card uses these to pretend to be an ST 2110 card; tests use them as
-// a fixture.
+// A plausible SDP for a flow, as a card would publish it, for the
+// tests.
 std::string example_video_sdp(int width, int height, int fps_num, int fps_den, const std::string& address,
                               int port, const std::string& gm);
 std::string example_audio_sdp(int channels, const std::string& channel_order, const std::string& address, int port,

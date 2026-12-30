@@ -1,8 +1,7 @@
 // Transport timing against the PTP frame grid (build plan item 15).
 //
-// An ST 2110 card can give every captured frame a 32-bit RTP timestamp:
-// a 90 kHz counter locked to PTP, sampled at the start of the frame
-// (DeckLink bmdDeckLinkFrameMetadataInputRTPTimestamp). SMPTE ST 2059-1
+// The receiver gives every captured frame a 32-bit RTP timestamp:
+// a 90 kHz counter locked to PTP, sampled at the start of the frame. SMPTE ST 2059-1
 // puts the frame grid ("house timing") at whole frame periods counted from
 // the PTP epoch, and ST 2110-10 stamps a frame with the 90 kHz media clock
 // at its alignment point, truncated to 32 bits. So how far a frame's stamp
@@ -14,12 +13,8 @@
 // to be locked. Inputs with no PTP clock (a file, the in-app loopback, a
 // card with no RTP stamps) report NoPtp with the reason.
 //
-// The DeckLink IP HD Optical gives no such stamps (E_NOTIMPL on every frame,
-// Desktop Video 16.6, 2026-12-23), so on it this always reports NoPtp and has
-// only been tested with the mock card. If a driver or another card does give
-// them, first find out whether the stamp is the sender's or the card's own at
-// arrival, with a source known to be on the grid (it should read 0 lines
-// 0 px).
+// Only tested on the simulated network so far. On a real card, check it with a
+// source known to be on the grid: it should read 0 lines 0 px.
 #pragma once
 
 #include <cstdint>
@@ -40,14 +35,14 @@ constexpr double kTaiMinusUtc = 37;
 // RTP stamp is (n counted from the PTP epoch, frame period den/num s).
 std::int64_t grid_ticks(std::int64_t n, int fps_num, int fps_den);
 // The RTP stamp of a frame that starts offset_ns after grid frame n
-// (what a source that far from house timing sends; the mock card uses it).
+// (what a source that far from house timing sends; the tests use it).
 std::uint32_t rtp_at(std::int64_t n, std::int64_t offset_ns, int fps_num, int fps_den);
 // The full 90 kHz count whose low 32 bits are `rtp`, nearest approx_tai_s.
 std::int64_t unwrap(std::uint32_t rtp, double approx_tai_s);
 // Signed distance in 90 kHz ticks from the nearest grid point
 // (+ = the frame starts after the grid point, i.e. late).
 std::int64_t offset_ticks(std::int64_t ticks, int fps_num, int fps_den);
-// Grid frame nearest a TAI time (the mock card's start).
+// Grid frame nearest a TAI time (the simulated sender's start).
 std::int64_t grid_frame_at(double tai_s, int fps_num, int fps_den);
 // Host clock as TAI seconds (system clock + kTaiMinusUtc).
 double host_tai_s();
@@ -81,9 +76,9 @@ struct Reading {
     std::optional<long long> margin_ns;
 };
 
-// Transport timing for one input. on_frame() is called from the card's
+// Transport timing for one input. on_frame() is called from the input's
 // thread for each stamped frame; reading() from any thread (the caller
-// serialises: DeckLinkSource holds its lock around both).
+// serialises: the input holds its lock around both).
 class Timer {
 public:
     Timer() = default;

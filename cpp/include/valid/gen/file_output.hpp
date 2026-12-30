@@ -1,6 +1,6 @@
 // File output engine: renders N frames of the generator into a media file
 // via ffmpeg. Needs no card. It consumes the generator through the same
-// stream-index interface as the DeckLink output (decklink/playout.hpp).
+// stream-index interface as the live output (playout/generator_output.hpp).
 #pragma once
 
 #include <atomic>
@@ -14,7 +14,7 @@ namespace valid::gen {
 
 enum class Codec {
     Ffv1,    // lossless 10-bit 4:2:2; keeps RP 198 codes exact (default)
-    V210,    // uncompressed 10-bit 4:2:2, the DeckLink wire format; large
+    V210,    // uncompressed 10-bit 4:2:2, the live output's picture format; large
     ProRes,  // ProRes 422 HQ; lossy, so checkfield codes are NOT preserved
 };
 

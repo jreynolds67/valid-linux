@@ -10,7 +10,7 @@
 //             recent replies (the one with the shortest round trip) and
 //             applies its offset, as Glass does with its own clock. Its
 //             status says whether the time is good enough for latency.
-//   Timeline  maps a source's own seconds (DeckLink stream time, the
+//   Timeline  maps a source's own seconds (a card's stream time, the
 //             generator's frame count) onto UTC, from when units arrive:
 //             a unit can never arrive before it happened, so the smallest
 //             arrival-minus-timestamp over a recent window is the mapping.
@@ -137,9 +137,7 @@ struct PtpLock {
 };
 // Our own clock's quality: PTP when the card is locked, else NTP while
 // synced (error = half the round trip of the reply in use, and the drift since
-// it came), else None. The service passes NTP only: the DeckLink IP HD Optical
-// locks to PTP but gives no PTP time stamps, so nothing here is timed by it
-// (docs/FINDINGS.md 6.11).
+// it came), else None. The service passes NTP only so far.
 Quality quality(const Status& ntp, const std::optional<PtpLock>& ptp = std::nullopt);
 
 // ST 2110 RTP timestamps (SMPTE 2059-1): a 32-bit count of 90 kHz ticks of
@@ -148,7 +146,7 @@ Quality quality(const Status& ntp, const std::optional<PtpLock>& ptp = std::null
 // returns that instant in UTC ns. TAI - UTC is 37 s (since 2017).
 inline constexpr std::int64_t kTaiMinusUtcNs = 37'000'000'000;
 std::int64_t rtp90k_to_utc_ns(std::uint32_t rtp, std::int64_t coarse_utc_ns);
-// The inverse, for tests and a mock card.
+// The inverse, for the simulated network and tests.
 std::uint32_t utc_ns_to_rtp90k(std::int64_t utc_ns);
 
 // The one Clock of the process, shared by the reader and the generator so a

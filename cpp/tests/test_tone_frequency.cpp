@@ -1,6 +1,6 @@
 // A tone's frequency with bad sound packets in it: lost ones, left silent, as a
-// network can, and old ones sent again, as the DeckLink IP HD Optical does
-// (docs/FINDINGS.md 6.12). A short upset must not shift the estimate.
+// network can, and old ones sent again, as a DeckLink IP HD Optical did
+// (docs/DECKLINK_FINDINGS.md 6.12). A short upset must not shift the estimate.
 #include "valid/audio.hpp"
 
 #include <algorithm>

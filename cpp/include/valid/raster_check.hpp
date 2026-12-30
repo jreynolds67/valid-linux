@@ -4,7 +4,8 @@
 // it was given puts it. When the source changes its format and nobody sends
 // the card the new description, the card says nothing: 720p arrives in the
 // top left corner of the 1080 frame, 1080i as one field in its top half, and
-// the rest keeps old pictures (seen on the DeckLink IP HD Optical).
+// the rest keeps old pictures (seen on the DeckLink IP HD Optical). Our own
+// receiver follows the format by itself (net/receiver.hpp); this stays as a check.
 //
 // The test signal shows it. Its flash draws a line across the whole picture
 // at half height, every cycle. The row it lies on and where it ends say which

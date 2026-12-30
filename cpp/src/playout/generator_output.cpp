@@ -17,7 +17,7 @@ namespace {
 constexpr int kMaxRefused = 10;   // pictures in a row the card may refuse
 constexpr std::chrono::seconds kReopenFirst{1}, kReopenMost{30};
 // Between tries to switch a refused stream on.
-constexpr std::chrono::seconds kSwitchOnEvery{5};
+constexpr std::chrono::seconds kTimecodeEvery{5};
 }  // namespace
 
 struct GeneratorOutput::Program {
@@ -180,20 +180,11 @@ std::unique_ptr<Output> GeneratorOutput::open() {
         cv_.notify_all();
     });
     out->enable(mode_, gen::kChannels);
-    switch_on(*out);
     timecode_on_.reset();   // told with the first picture, before playback starts
     timecode_again_at_.reset();
     timecode_.restart();
     local_offset_k_ = -1;
     return out;
-}
-
-void GeneratorOutput::switch_on(Output& out) {
-    const bool on = out.switch_on();
-    if (on) switch_on_at_.reset();
-    else switch_on_at_ = std::chrono::steady_clock::now() + kSwitchOnEvery;
-    std::lock_guard<std::mutex> lk(m_);
-    stats_.stream_off = !on;
 }
 
 void GeneratorOutput::play(Output& out) {
@@ -325,7 +316,7 @@ void GeneratorOutput::note_done(std::int64_t k) {
     const double span = t - done_first_t_;
     if (span < kFollowAfterS) return;
     const double rate = static_cast<double>(now - done_first_utc_) / (span * 1e9);
-    if (std::fabs(rate - 1.0) > 1e-3) return;   // not real time (a fast mock card)
+    if (std::fabs(rate - 1.0) > 1e-3) return;   // not real time (a fast simulated one)
     const auto est = done_utc_.to_utc(0);
     if (!est) return;
     if (done_base_ == 0) done_base_ = *est;
@@ -407,7 +398,7 @@ void GeneratorOutput::switch_timecode(bool on) {
     timecode_on_ = on;
     const bool refused = !out_->send_timecode(on) && on;
     timecode_again_at_.reset();
-    if (refused) timecode_again_at_ = now + kSwitchOnEvery;
+    if (refused) timecode_again_at_ = now + kTimecodeEvery;
     std::lock_guard<std::mutex> lk(m_);
     stats_.timecode_refused = refused;
 }
@@ -452,7 +443,6 @@ void GeneratorOutput::feeder() {
         }
         try {
             schedule(next_k_++);
-            if (switch_on_at_ && std::chrono::steady_clock::now() >= *switch_on_at_) switch_on(*out_);
         } catch (const std::exception& e) {
             {
                 std::lock_guard<std::mutex> lk(m_);
@@ -468,11 +458,9 @@ void GeneratorOutput::close() {
     if (!out_) return;
     out_->stop();
     out_->on_completion(nullptr);   // nothing of it is counted any longer
-    const SendStats s = out_->send_stats();
     std::unique_ptr<Output> old;
     {
         std::lock_guard<std::mutex> lk(out_m_);
-        closed_.add(s);
         old = std::move(out_);
     }
     old.reset();                    // before the card opens another
@@ -689,16 +677,8 @@ std::vector<std::string> GeneratorOutput::warnings() const {
 }
 
 GeneratorOutput::Stats GeneratorOutput::stats() const {
-    SendStats send;
-    {
-        std::lock_guard<std::mutex> lk(out_m_);
-        if (out_) send = out_->send_stats();
-        send.add(closed_);
-    }
     std::lock_guard<std::mutex> lk(m_);
-    Stats s = stats_;
-    s.send = send;
-    return s;
+    return stats_;
 }
 
 }  // namespace valid::playout

@@ -2,7 +2,7 @@
 // reader is strict RFC 8259 (no comments, no trailing commas), UTF-8
 // passed through; the writer builds one flat or nested object per line.
 // Dependency-free by design (spec 5.1: the appliance build needs only the
-// DeckLink SDK).
+// standard library).
 #pragma once
 
 #include <map>

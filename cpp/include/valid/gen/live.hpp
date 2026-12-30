@@ -1,6 +1,6 @@
 // A generator running live, whose settings the web UI's editor can change
 // while it plays: the in-app loopback source (gen::LoopbackSource) or the
-// DeckLink playout (decklink::GeneratorOutput). genbridge drives either
+// live output (playout::GeneratorOutput). genbridge drives either
 // through this interface.
 #pragma once
 
@@ -49,7 +49,7 @@ public:
     virtual bool change_pending() const = 0;
     virtual std::string last_error() const = 0;
     virtual std::vector<std::string> warnings() const = 0;
-    // Shown in the editor, e.g. "loopback input", "DeckLink output".
+    // Shown in the editor, e.g. "loopback input", "st2110 output".
     virtual std::string live_name() const = 0;
 };
 

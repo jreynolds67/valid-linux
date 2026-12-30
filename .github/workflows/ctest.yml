@@ -1,12 +1,12 @@
 # The whole C++ test suite (audit M12): web server, service, Winsock, the
-# ffmpeg pipe and paths, on Linux and on Windows (the appliance target).
+# ffmpeg pipe and paths, on Linux and on Windows.
 # Reference media is not in git, so the media tests skip here; run those
 # on a machine with media/ before merging. The synthetic Python oracle
 # vectors are exported first so the vector tests run too.
 #
 # The tests are shared out over several machines (cpp/tests/ci_shard.py), each
-# test on exactly one per system. The Windows build includes the DeckLink SDK
-# binding (MSVC + MIDL); macOS is built after a merge, in decklink-build.yml.
+# test on exactly one per system. Windows stays for what it finds
+# that Linux does not.
 name: ctest
 
 on:
@@ -73,9 +73,6 @@ jobs:
         run: |
           tests=$(ctest --test-dir build/cpp -C Release --show-only=json-v1 | python cpp/tests/ci_shard.py ${{ matrix.part }})
           ctest --test-dir build/cpp -C Release --output-on-failure --no-tests=error --timeout 900 -j 2 -R "$tests"
-      - name: List DeckLink devices (no card on the runner)
-        if: runner.os == 'Windows' && matrix.part == '1/4'
-        run: build/cpp/Release/valid.exe devices
       - name: ffmpeg pipe diagnostics (on failure)
         if: failure() && runner.os == 'Windows'
         shell: bash

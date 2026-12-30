@@ -7,13 +7,11 @@
 //   valid profiles [dir]               list source profiles
 //   valid generate [options] <out>     render the VALID generator signal to
 //                                      a file (spec 15)
-//   valid devices                      list DeckLink devices (and the mock)
 //   valid version
 //
 // Ctrl-C / SIGTERM stop `run` cleanly: the current state is logged and a
 // stop line is written.
 
-#include "valid/decklink/card.hpp"
 #include "valid/gen/cli.hpp"
 #include "valid/gen/loopback.hpp"
 #include "valid/genbridge.hpp"
@@ -66,8 +64,6 @@ void usage(std::FILE* to) {
                  "  valid generate [options] <output>\n"
                  "      Render the generator signal (tones, clock, crosshair, RP 198 background,\n"
                  "      ident text) to a file. See valid generate --help.\n"
-                 "  valid devices\n"
-                 "      List DeckLink devices for input.device / output.device.\n"
                  "  valid version\n",
                  service::kVersion);
 }
@@ -134,19 +130,17 @@ int cmd_run(int argc, char** argv) {
     auto show = [&](const char* key, const std::string& text) {
         if (!web) return;
         json::Object st;
-        st.add("type", "status").add("state", "NO_INPUT").add(key, text).add("source", "decklink");
+        st.add("type", "status").add("state", "NO_INPUT").add(key, text).add("source", "st2110");
         web->set_status(st.str());
         web->publish("status", st.str());
     };
-    // A DeckLink input that is missing or busy (a card not yet up after
-    // boot, another app holding it) is retried every few seconds rather
+    // A network input that cannot open yet (a card not yet up after boot) is retried every few seconds rather
     // than ending the service; the web UI shows NO_INPUT with the reason.
     // Any other input that cannot open is a configuration error.
     bool retry_input = false;
-    for (const auto& in : cfg.inputs) retry_input = retry_input || in.type == "decklink";
+    for (const auto& in : cfg.inputs) retry_input = retry_input || in.type == "st2110";
     if (retry_input || cfg.output_enabled) show("booting", "Opening the card");
-    // Generator out (spec 15.3) first, so a loop through the card (or the
-    // mock) has signal on the wire when capture starts. Declared before
+    // Generator out (spec 15.3) first, so a loop through the network has signal on the wire when capture starts. Declared before
     // the inputs, so capture stops first.
     std::unique_ptr<playout::GeneratorOutput> output;
     try {
@@ -221,7 +215,7 @@ int cmd_run(int argc, char** argv) {
         return v;
     };
     auto sum = service::run(cfg, views(), out, g_stop, web.get(), output.get());
-    // A DeckLink input that fails mid-run (card removed, driver restarted)
+    // A network input that fails mid-run (card removed, driver restarted)
     // is re-opened and the reader restarted, so an unattended appliance
     // comes back without a supervisor. A refused profile is final.
     while (retry_input && !g_stop && sum.exit_code == service::kError) {
@@ -335,18 +329,6 @@ int cmd_analyze(int argc, char** argv) {
     return service::kOk;
 }
 
-int cmd_devices() {
-    std::string why;
-    const auto devs = decklink::list_devices(&why);
-    std::printf("DeckLink SDK binding: %s\n", decklink::sdk_compiled() ? "built in" : "not in this build");
-    if (!why.empty()) std::printf("  %s\n", why.c_str());
-    for (const auto& d : devs) {
-        std::printf("  %s\n", d.describe().c_str());
-        if (!d.model.empty() && d.model != d.name) std::printf("      model %s\n", d.model.c_str());
-    }
-    std::printf("Use the id in brackets (or part of the name) as input.device / output.device.\n");
-    return 0;
-}
 
 int cmd_profiles(int argc, char** argv) {
     const std::string dir = argc > 0 ? argv[0] : "docs/profiles";
@@ -374,7 +356,6 @@ int dispatch(int argc, char** argv) {
     if (cmd == "run") return cmd_run(argc - 2, argv + 2);
     if (cmd == "analyze") return cmd_analyze(argc - 2, argv + 2);
     if (cmd == "profiles") return cmd_profiles(argc - 2, argv + 2);
-    if (cmd == "devices") return cmd_devices();
     if (cmd == "generate") return gen::cli_main(argc - 2, argv + 2);
     if (cmd == "version" || cmd == "--version") { std::printf("valid %s\n", service::kVersion); return 0; }
     if (cmd == "help" || cmd == "--help" || cmd == "-h") { usage(stdout); return 0; }
