@@ -90,6 +90,8 @@ public:
     // a lost signal: no reading goes on across it, also where the timestamps
     // of both sources happen to follow each other.
     void switched(const std::string& why);
+    // Sound packets have so many channels from now on.
+    void channels(int n);
     // Nothing more comes: what was held back is passed on.
     void finish();
     // The next unit, valid until the next call; nullopt: nothing yet.
@@ -155,7 +157,7 @@ private:
 class Port {
 public:
     virtual ~Port() = default;
-    virtual profile::InputFormat format() const = 0;   // audio_channels: those of every sound packet
+    virtual profile::InputFormat format() const = 0;   // audio_channels: those of sound packets, until Receiver::channels()
     virtual std::string describe() const = 0;
     // Hands on what came next. Blocks until something does; false: the end.
     virtual bool feed(Receiver& r) = 0;
@@ -163,6 +165,8 @@ public:
     virtual void want_color(bool on) { (void)on; }          // before each feed()
     // Of an input that can take a stream on two paths: how each is doing.
     virtual std::optional<Paths> paths() const { return std::nullopt; }
+    // Why sound that arrives is not used; empty: it is, or none does.
+    virtual std::string sound_refused() const { return {}; }
     // SimPort: the source it sends (its generator can be changed while running).
     virtual source::Source* simulated() { return nullptr; }
 };
@@ -180,6 +184,7 @@ public:
     std::optional<st2110::CardReport> ip_report() const override;
     Counts counts() const;
     std::optional<Paths> paths() const;
+    std::string sound_refused() const;
     source::Source* simulated() const { return port_->simulated(); }
 
 private:
@@ -187,10 +192,11 @@ private:
     Receiver rx_;
     bool ended_ = false;
     std::int64_t asked_ptp_ns_ = 0;
-    mutable std::mutex m_;               // the three below
+    mutable std::mutex m_;               // what is below
     profile::InputFormat fmt_;
     Counts counts_;
     std::optional<Paths> paths_;
+    std::string sound_refused_;
     transport::Reading transport_;
 };
 

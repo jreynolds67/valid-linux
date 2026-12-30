@@ -766,6 +766,7 @@
         <dt data-help="st_stream">Stream</dt><dd id="health" data-help="st_stream">–</dd>
         <dt data-help="st_filled">Missing audio filled</dt><dd id="filled" data-help="st_filled">–</dd>
         <dt data-help="st_paths" id="paths-l" hidden>Network paths</dt><dd id="paths" data-help="st_paths" hidden>–</dd>
+        <dt data-help="st_sound" id="sound-no-l" hidden>Sound</dt><dd id="sound-no" data-help="st_sound" style="color:var(--amber)" hidden></dd>
       </dl>
       <h3 class="gen-sub"><span data-help="st_profile">Analyzer profile</span></h3>
       <div style="margin-top:0"><span id="profile" data-help="st_profile">–</span></div>
@@ -1330,6 +1331,9 @@ function draw(s) {
   $("health").textContent = s.discontinuities != null ? `${(s.stream_t || 0).toFixed(1)} s, ${s.discontinuities} discontinuities` : "–";
   const np = (s.network && s.network.paths) || [], two = np.length > 1 && np.some((p) => p.connected) && nmosPaths > 1;
   $("paths-l").hidden = $("paths").hidden = !two;
+  const noSound = (s.network && s.network.sound_refused) || "";
+  $("sound-no-l").hidden = $("sound-no").hidden = !noSound;
+  $("sound-no").textContent = noSound ? `Not used: ${noSound}` : "";
   if (two) {
     $("paths").textContent = np.map((p, i) => `${PATH_NAMES[i]}: ${!p.connected ? "not connected" : p.foreign ? "another stream" : !p.up ? "nothing received" : `receiving, ${p.lost.toLocaleString("en-US")} lost`}`).join(" · ");
     $("paths").style.color = np.some((p) => p.connected && (p.foreign || !p.up)) ? "var(--amber)" : "";
@@ -3435,6 +3439,8 @@ const TIPS = {
     A longer piece of missing audio counts as a break and clears the readings.`],
   st_paths: ["Network paths", `How each of the two networks is doing for this input. Both should say “receiving”. The analyzer takes every packet from whichever has it, so the readings do not change when one is lost.
     Lost counts what did not arrive on that network since the connection was made. “Another stream” means it carries something else than the other network, so it is not used. Check what this input is connected to there.`],
+  st_sound: ["Sound not used", `Sound is arriving, but it is not packed the way the sender describes it. Reading it anyway could mix the channels up, so the analyzer leaves it out.
+    Connect the input again from the controller. If that does not help, check the channel count and the packet length in the sender's settings.`],
   st_profile: ["Analyzer profile", `The description of the test signal the analyzer expects, chosen to match the input format. A Glass phone uses none. UNVERIFIED means it was worked out from another format and has not been checked on a real recording yet.`],
   // Settings › Clock
   ntp_live: ["Time server in use", `The server the analyzer is taking its time from. Normally that is your primary. While the network card is locked to PTP, the time comes from there and the server stands by. “Fallback” means the primary is not answering, and “not synced” means neither is, so Latency has no trusted time. Check the server and the network to it.`],

@@ -38,6 +38,9 @@ static int failures = 0;
         }                                                               \
     } while (0)
 
+// A sample as it is after the wire's 24 bits.
+static double l24(std::int32_t s) { return static_cast<double>(std::min((static_cast<std::int64_t>(s) + 128) >> 8, std::int64_t{8388607})) / 8388608.0; }
+
 static void picture() {
     for (const char* name : {"720p59.94", "1080p25", "1080i59.94"}) {
         gen::GeneratorConfig g;
@@ -68,7 +71,7 @@ static void picture() {
                 worst_t = std::max(worst_t, std::abs(u.t_s - base - static_cast<double>(samples) / 48000));
                 for (long long i = 0; i < n; ++i)
                     for (int c = 0; c < 5; ++c)
-                        wrong_sound += u.audio[static_cast<std::size_t>(i * 5 + c)] != pcm[static_cast<std::size_t>(i * gen::kChannels + c)] / 2147483648.0;
+                        wrong_sound += u.audio[static_cast<std::size_t>(i * 5 + c)] != l24(pcm[static_cast<std::size_t>(i * gen::kChannels + c)]);
                 samples += n;
             } else {
                 CHECK(!"no other unit");

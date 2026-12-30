@@ -648,6 +648,7 @@ void Node::take_file(End& e, Settings& s) const {
         if (want == st2110::FlowType::Video && f.encoding != "raw") throw std::invalid_argument("the SDP's video is " + f.encoding + "; this receiver takes uncompressed video (raw)");
         if (want == st2110::FlowType::Audio && f.encoding != "L24" && f.encoding != "L16") throw std::invalid_argument("the SDP's audio is " + f.encoding + "; this receiver takes L24 or L16");
         if (want == st2110::FlowType::Audio && f.clock_rate != 48000) throw std::invalid_argument("the SDP's audio is not at 48 kHz");
+        if (want == st2110::FlowType::Audio && (f.channels < 1 || f.channels > 64)) throw std::invalid_argument("the SDP's audio has " + std::to_string(f.channels) + " channels; this receiver takes 1 to 64");
         if (want == st2110::FlowType::Video) {
             const auto is = [&](const std::string& key, const std::string& value) {
                 const auto at = s.file->find(key + "=");
@@ -903,7 +904,19 @@ void Node::apply(End& e) {
         if (p.at("source_ip").is_string()) a.source = p.at("source_ip").as_string();
         to[i] = std::move(a);
     }
-    e.route->set(e.essence, std::move(to));
+    // What the SDP says of the sound holds for the sender it is of: not once
+    // the addresses were set to another one.
+    std::optional<net::SoundFormat> sound;
+    if (!e.sender && e.essence == net::Essence::Audio && e.active.file)
+        for (const auto& f : st2110::parse_sdp(*e.active.file)) {
+            if (f.type != st2110::FlowType::Audio) continue;
+            const bool its = std::any_of(to.begin(), to.end(), [&](const auto& a) {
+                return a && std::any_of(f.paths.begin(), f.paths.end(), [&](const auto& p) { return p.address == a->group && p.port == a->port; });
+            });
+            if (its) sound = net::SoundFormat{f.channels, f.encoding == "L16" ? 16 : 24, f.ptime_ms.value_or(0)};
+            break;
+        }
+    e.route->set(e.essence, std::move(to), sound);
 }
 
 double Node::tick() {

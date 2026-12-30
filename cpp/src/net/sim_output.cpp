@@ -239,8 +239,7 @@ void SimOutput::run() {
             p.rtp = static_cast<std::uint32_t>(start_ + first);
             p.arrival_tai_ns = now;
             p.channels = ch_;
-            p.samples.resize(size);
-            for (std::size_t j = 0; j < size; ++j) p.samples[j] = sound[i + j] / 2147483648.0;
+            p.sound = pack_sound(std::span(sound).subspan(i, size), 24);
             send(p, audio_to);
         }
         // Frame k-1 has left by now.
@@ -298,21 +297,26 @@ void SimOutput::run() {
 // --- WirePort
 
 WirePort::WirePort(std::shared_ptr<SimWire> wire, profile::InputFormat fmt, const std::atomic<bool>* stop, std::shared_ptr<const Route> route)
-    : tap_(wire->listen()), fmt_(std::move(fmt)), stop_(stop), route_(std::move(route)) {}
+    : tap_(wire->listen()), fmt_(std::move(fmt)), sound_{SoundDecoder(fmt_.audio_channels), SoundDecoder(fmt_.audio_channels)}, stop_(stop), route_(std::move(route)) {}
 
 bool WirePort::feed(Receiver& r) {
     if (stop_ && *stop_) return false;
     if (route_ && version_ != route_->version()) {
         version_ = route_->version();
-        const auto now = route_->get();
+        const auto [now, format] = route_->now();
+        const bool other_format = format != sound_[0].expected();
         // The same streams taken again: nothing changes, and no reading is lost.
-        if (now != taken_) {
+        if (now != taken_ || other_format) {
             taken_ = now;
             // Nor when one path is added, or taken away while the other brings the same.
             const auto& v = now[static_cast<std::size_t>(Essence::Video)];
             const auto& a = now[static_cast<std::size_t>(Essence::Audio)];
-            if (!merge_.connect(now)) r.switched(on(v) || on(a) ? "the input was connected to another source" : "the input was disconnected");
+            if (!merge_.connect(now) || (other_format && on(a))) r.switched(on(v) || on(a) ? "the input was connected to another source" : "the input was disconnected");
             r.two_paths((v[0] && v[1]) || (a[0] && a[1]));
+            if (other_format) {
+                for (auto& s : sound_) s.expect(format);
+                if (format) r.channels(sound_[0].channels());
+            }
         }
     }
     SimWire::Item i;
@@ -331,22 +335,18 @@ bool WirePort::feed(Receiver& r) {
     }
     if (i.kind == Essence::Ancillary) return true;   // nothing here reads it
     if (i.kind == Essence::Audio) {
-        SoundPacket p;
-        p.seq = static_cast<std::uint16_t>(i.seq);
-        p.rtp = i.rtp;
-        p.arrival_tai_ns = i.arrival_tai_ns;
-        const auto have = static_cast<std::size_t>(i.channels), want = static_cast<std::size_t>(fmt_.audio_channels);
-        if (have == want) {
-            p.samples = i.samples;
-        } else {   // the first channels only
-            const std::size_t n = i.samples.size() / have;
-            samples_.assign(n * want, 0.0);
-            for (std::size_t s = 0; s < n; ++s)
-                for (std::size_t c = 0; c < std::min(have, want); ++c) samples_[s * want + c] = i.samples[s * have + c];
-            p.samples = samples_;
+        auto& in = sound_[static_cast<std::size_t>(i.path)];
+        if (!route_) {   // nobody says what is sent: the wire itself does
+            const SoundFormat f{i.channels, 24, 0};
+            if (in.expected() != f) {
+                in.expect(f, true);
+                r.channels(in.channels());
+            }
         }
-        if (route_) merge_.sound(static_cast<std::size_t>(i.path), p, r);
-        else r.sound(p);
+        const auto p = in.take(static_cast<std::uint16_t>(i.seq), i.rtp, i.arrival_tai_ns, i.sound);
+        if (!p) return true;
+        if (route_) merge_.sound(static_cast<std::size_t>(i.path), *p, r);
+        else r.sound(*p);
         return true;
     }
     const auto w = static_cast<std::size_t>(i.width), h = static_cast<std::size_t>(i.height);
@@ -376,6 +376,12 @@ bool WirePort::feed(Receiver& r) {
     if (route_) merge_.picture(static_cast<std::size_t>(i.path), p, r);
     else r.picture(p);
     return true;
+}
+
+std::string WirePort::sound_refused() const {
+    for (const auto& s : sound_)
+        if (!s.why().empty()) return s.why();
+    return {};
 }
 
 std::optional<Paths> WirePort::paths() const {

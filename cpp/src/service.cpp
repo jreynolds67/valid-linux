@@ -696,6 +696,7 @@ struct Lane : Reading {
     std::chrono::steady_clock::time_point next_meter;
     st2110::Status ip_now;
     std::string ip_why;
+    std::string sound_refused;     // the last reason said
     int ip_channels = 0;
     std::chrono::steady_clock::time_point last_unit;
     std::deque<double> analysis_errors;
@@ -1488,6 +1489,14 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
     for (const auto& l : lanes)
         if (l->ip_now.input == st2110::InputKind::Ip) ip_cards.push_back(l->src);
     IpPoller ip_poller(std::move(ip_cards));
+    auto check_sound = [&](Lane& l, double t) {
+        const auto* n = dynamic_cast<const net::NetSource*>(l.src);
+        if (!n) return;
+        auto why = n->sound_refused();
+        if (why == l.sound_refused) return;
+        lane_event(l, t, why.empty() ? std::string("the sound that comes is used") : "the sound that comes is not used: " + why);
+        l.sound_refused = std::move(why);
+    };
     auto check_ip = [&](Lane& l, double t) {
         const auto r = ip_poller.take(l.src);
         if (!r) return;
@@ -1640,7 +1649,8 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
                     if (paths.size() > 1) paths += ',';
                     paths += json::Object().add("connected", p.wanted).add("up", p.wanted && quiet_s >= 0 && quiet_s < 1).add("packets", p.packets).add("lost", p.lost).add("foreign", p.foreign).str();
                 }
-            o.add_raw("network", json::Object().add_raw("paths", paths + "]").add("sound_packets", c.packets).add("sound_lost", c.lost).add("sound_reordered", c.reordered)
+            const auto refused = n->sound_refused();
+            o.add_raw("network", json::Object().add_raw("paths", paths + "]").add_raw("sound_refused", refused.empty() ? "null" : json::quote(refused)).add("sound_packets", c.packets).add("sound_lost", c.lost).add("sound_reordered", c.reordered)
                                      .add("sound_late", c.late).add("pictures", c.pictures).add("pictures_incomplete", c.incomplete)
                                      .add("timestamp_jumps", c.jumps).str());
         } else {
@@ -1885,6 +1895,7 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         check_output();
         check_clock(first.stream_t);
         check_ip(l, l.stream_t);
+        check_sound(l, l.stream_t);
         apply_controls();
         self_calibrate(l);
         timers(l, drain(l, done));

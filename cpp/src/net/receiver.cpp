@@ -309,6 +309,18 @@ void Receiver::switched(const std::string& why) {
     timer_.reset();
 }
 
+void Receiver::channels(int n) {
+    if (n == ch_) return;
+    held_.clear();
+    flush();
+    ch_ = n;
+    fmt_.audio_channels = n;
+    heard_ = false;
+    off_ = behind_ = 0;
+    say("the source sends " + std::to_string(n) + (n == 1 ? " sound channel" : " sound channels"), t0_s_ ? last_picture_s_ : 0.0);
+    out_.back().u.format = fmt_;
+}
+
 void Receiver::finish() {
     drain(true);
     flush();
@@ -361,6 +373,7 @@ source::Unit NetSource::next() {
         counts_ = rx_.counts();
         transport_ = rx_.transport();
         paths_ = port_->paths();
+        sound_refused_ = port_->sound_refused();
     }
 }
 
@@ -381,6 +394,11 @@ std::optional<st2110::CardReport> NetSource::ip_report() const {
 std::optional<Paths> NetSource::paths() const {
     std::lock_guard<std::mutex> lk(m_);
     return paths_;
+}
+
+std::string NetSource::sound_refused() const {
+    std::lock_guard<std::mutex> lk(m_);
+    return sound_refused_;
 }
 
 transport::Reading NetSource::transport() const {

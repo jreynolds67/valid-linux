@@ -432,6 +432,23 @@ static void two_paths() {
     CHECK(c.patch(vr + "staged", connect_body(sdp["video"], sender["video"])).code == 200);
     CHECK(to(f.in, Essence::Video, 0) == "233.252.0.1:5004" && to(f.in, Essence::Video, 1) == "233.252.1.1:5006" && f.in->get(Essence::Video)[1]->source == "198.51.100.1");
     CHECK(c.patch(vr + "staged", connect_body(sdp["data"], sender["data"])).code == 400);
+    {   // How the sound is packed comes with its addresses, and goes with them.
+        CHECK(!f.in->sound());
+        CHECK(c.patch(ar + "staged", connect_body(sdp["audio"], sender["audio"])).code == 200);
+        CHECK(f.in->sound() == (net::SoundFormat{16, 24, 0.125}));
+        auto other = sdp["audio"];
+        const auto at = other.find("L24/48000/16");
+        CHECK(at != std::string::npos);
+        other.replace(at, 12, "L16/48000/8");
+        other.erase(other.find("a=ptime"), other.find("\r\n", other.find("a=ptime")) + 2 - other.find("a=ptime"));
+        CHECK(c.patch(ar + "staged", connect_body(other, sender["audio"])).code == 200);
+        CHECK(f.in->sound() == (net::SoundFormat{8, 16, 0}));
+        CHECK(c.patch(ar + "staged", R"({"transport_params":[{"multicast_ip":"233.252.0.77"},{"multicast_ip":"233.252.1.77"}],"activation":{"mode":"activate_immediate"}})").code == 200);
+        CHECK(on(f.in->get(Essence::Audio)) && !f.in->sound());   // another sender: its SDP is not here
+        other.replace(other.find("L16/48000/8"), 11, "L16/48000/99");
+        CHECK(c.patch(ar + "staged", connect_body(other, sender["audio"])).code == 400);
+        CHECK(!f.in->sound());
+    }
     // One path off, by hand; then a sender that has one path only.
     CHECK(c.patch(vr + "staged", R"({"transport_params":[{"rtp_enabled":false},{}],"activation":{"mode":"activate_immediate"}})").code == 200);
     CHECK(to(f.in, Essence::Video, 0) == "-" && to(f.in, Essence::Video, 1) == "233.252.1.1:5006");
