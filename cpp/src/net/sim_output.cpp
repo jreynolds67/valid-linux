@@ -13,7 +13,7 @@ namespace {
 constexpr std::int64_t kRate = 48000;
 constexpr std::int64_t kPacket = kRate / 8000;     // samples
 constexpr std::int64_t kTaiNs = static_cast<std::int64_t>(transport::kTaiMinusUtc) * 1000000000;
-constexpr std::size_t kTapItems = 20000;           // about 2 s
+constexpr std::size_t kTapItems = 40000;           // about 5 s of one path
 constexpr std::size_t kTapItemsWaited = 1000;
 constexpr std::size_t kTimecodes = 4000;
 constexpr auto kLookAgain = std::chrono::milliseconds(50);
@@ -45,6 +45,7 @@ void SimWire::send(Item item, bool wait, const std::atomic<bool>& quit) {
     std::vector<std::shared_ptr<Tap>> to;
     {
         std::lock_guard<std::mutex> lk(m_);
+        if (weather_ && !weather_(item)) return;
         std::erase_if(taps_, [](const auto& t) { return t.expired(); });
         for (const auto& t : taps_)
             if (auto s = t.lock()) to.push_back(std::move(s));
@@ -57,6 +58,11 @@ void SimWire::send(Item item, bool wait, const std::atomic<bool>& quit) {
         t->q.push_back(item);
         t->cv.notify_all();
     }
+}
+
+void SimWire::weather(std::function<bool(Item&)> f) {
+    std::lock_guard<std::mutex> lk(m_);
+    weather_ = std::move(f);
 }
 
 void SimWire::timecode(std::int64_t k, const timecode::Timecode& tc) {
@@ -77,7 +83,8 @@ std::shared_ptr<SimWire> shared_wire() {
 
 // --- SimOutput
 
-SimOutput::SimOutput(std::shared_ptr<SimWire> wire, SimSendOptions opt) : wire_(std::move(wire)), opt_(opt) {}
+SimOutput::SimOutput(std::shared_ptr<SimWire> wire, SimSendOptions opt, std::shared_ptr<const Route> route)
+    : wire_(std::move(wire)), opt_(opt), route_(std::move(route)) {}
 
 SimOutput::~SimOutput() { stop(); }
 
@@ -155,17 +162,40 @@ void SimOutput::on_completion(playout::CompletionFn cb) {
     completion_ = std::move(cb);
 }
 
+void SimOutput::send(const SimWire::Item& item, const std::array<std::shared_ptr<const Address>, kPaths>& to) {
+    if (!route_) { wire_->send(item, !opt_.realtime, quit_); return; }
+    for (std::size_t p = 0; p < kPaths; ++p) {
+        if (!to[p]) continue;
+        auto copy = item;
+        copy.path = static_cast<int>(p);
+        copy.to = to[p];
+        wire_->send(std::move(copy), !opt_.realtime, quit_);
+    }
+}
+
 void SimOutput::run() {
     const std::int64_t start_ns = start_ * 62500 / 3;   // whole: start_ is a multiple of 8
     const std::int64_t s_first = samples_before(first_);
-    std::uint16_t seq = 0;
+    std::uint16_t seq = 0, anc_seq = 0;
+    std::uint32_t picture_seq = 0;
+    const std::uint32_t picture_packets = static_cast<std::uint32_t>(mode_.height) * 4 / static_cast<std::uint32_t>(mode_.progressive ? 1 : 2);   // about as many as on a wire
     std::optional<std::pair<std::int64_t, std::uint32_t>> leaving;   // the picture on its way: done at the next one's moment
     std::int64_t sent = s_first;                                     // samples
     const auto done = [&](std::int64_t k, playout::Completion c, std::optional<std::uint32_t> rtp) {
         std::lock_guard<std::mutex> lk(done_m_);
         if (completion_) completion_(k, c, rtp);
     };
+    unsigned version = 0;
+    std::array<std::array<std::shared_ptr<const Address>, kPaths>, kEssences> to;
+    const auto& audio_to = to[static_cast<std::size_t>(Essence::Audio)];
+    const auto& video_to = to[static_cast<std::size_t>(Essence::Video)];
     for (std::int64_t k = first_;; ++k) {
+        if (route_ && version != route_->version()) {
+            version = route_->version();
+            const auto now = route_->get();
+            for (std::size_t e = 0; e < kEssences; ++e)
+                for (std::size_t p = 0; p < kPaths; ++p) to[e][p] = now[e][p] ? std::make_shared<const Address>(*now[e][p]) : nullptr;
+        }
         const std::int64_t n = k - first_;
         const std::int64_t whole = n * mode_.fps_den / mode_.fps_num, part = n * mode_.fps_den % mode_.fps_num;
         const std::int64_t at_ns = start_ns + whole * 1000000000 + part * 1000000000 / mode_.fps_num;
@@ -211,15 +241,29 @@ void SimOutput::run() {
             p.channels = ch_;
             p.samples.resize(size);
             for (std::size_t j = 0; j < size; ++j) p.samples[j] = sound[i + j] / 2147483648.0;
-            wire_->send(std::move(p), !opt_.realtime, quit_);
+            send(p, audio_to);
         }
         // Frame k-1 has left by now.
         if (leaving) done(leaving->first, playout::Completion::Displayed, opt_.realtime ? std::optional(leaving->second) : std::nullopt);
         leaving.reset();
         for (const auto l : late) done(l, playout::Completion::Late, std::nullopt);
+        // Ancillary data leaves with the picture, field by field; with nothing in it, that is said.
+        const auto anc = [&](int field, std::uint32_t rtp, std::int64_t at) {
+            if (!route_) return;   // there it is known by timecodes() alone
+            SimWire::Item a;
+            a.kind = Essence::Ancillary;
+            a.seq = anc_seq++;
+            a.rtp = rtp;
+            a.field = field;
+            a.arrival_tai_ns = at;
+            a.anc = anc_payload(pic && pic->tc ? &*pic->tc : nullptr, field);
+            send(a, to[static_cast<std::size_t>(Essence::Ancillary)]);
+        };
         if (!pic) continue;   // nothing leaves in its place
         SimWire::Item p;
-        p.picture = true;
+        p.kind = Essence::Video;
+        p.seq = picture_seq;
+        picture_seq += picture_packets;
         p.rtp = static_cast<std::uint32_t>(start_ * 15 / 8 + n * mode_.fps_den * transport::kRtpRate / mode_.fps_num);
         p.arrival_tai_ns = now;
         p.width = mode_.width;
@@ -227,13 +271,14 @@ void SimOutput::run() {
         p.v210 = pic->v210;
         if (pic->tc) wire_->timecode(k, *pic->tc);
         leaving = {k, p.rtp};
+        anc(mode_.progressive ? -1 : 0, p.rtp, now);
         if (mode_.progressive) {
-            wire_->send(std::move(p), !opt_.realtime, quit_);
+            send(p, video_to);
             continue;
         }
         p.field = 0;
         auto lower = p;
-        wire_->send(std::move(p), !opt_.realtime, quit_);
+        send(p, video_to);
         const std::int64_t half_ns = static_cast<std::int64_t>(mode_.fps_den) * 500000000 / mode_.fps_num;
         if (opt_.realtime) {
             std::unique_lock<std::mutex> lk(m_);
@@ -243,17 +288,33 @@ void SimOutput::run() {
         lower.field = 1;
         lower.rtp = static_cast<std::uint32_t>(start_ * 15 / 8 + (2 * n + 1) * mode_.fps_den * transport::kRtpRate / (2 * mode_.fps_num));
         lower.arrival_tai_ns = opt_.realtime ? tai_now_ns() : now + half_ns;
-        wire_->send(std::move(lower), !opt_.realtime, quit_);
+        lower.seq = picture_seq;
+        picture_seq += picture_packets;
+        anc(1, lower.rtp, lower.arrival_tai_ns);
+        send(lower, video_to);
     }
 }
 
 // --- WirePort
 
-WirePort::WirePort(std::shared_ptr<SimWire> wire, profile::InputFormat fmt, const std::atomic<bool>* stop)
-    : tap_(wire->listen()), fmt_(std::move(fmt)), stop_(stop) {}
+WirePort::WirePort(std::shared_ptr<SimWire> wire, profile::InputFormat fmt, const std::atomic<bool>* stop, std::shared_ptr<const Route> route)
+    : tap_(wire->listen()), fmt_(std::move(fmt)), stop_(stop), route_(std::move(route)) {}
 
 bool WirePort::feed(Receiver& r) {
     if (stop_ && *stop_) return false;
+    if (route_ && version_ != route_->version()) {
+        version_ = route_->version();
+        const auto now = route_->get();
+        // The same streams taken again: nothing changes, and no reading is lost.
+        if (now != taken_) {
+            taken_ = now;
+            // Nor when one path is added, or taken away while the other brings the same.
+            const auto& v = now[static_cast<std::size_t>(Essence::Video)];
+            const auto& a = now[static_cast<std::size_t>(Essence::Audio)];
+            if (!merge_.connect(now)) r.switched(on(v) || on(a) ? "the input was connected to another source" : "the input was disconnected");
+            r.two_paths((v[0] && v[1]) || (a[0] && a[1]));
+        }
+    }
     SimWire::Item i;
     {
         std::unique_lock<std::mutex> lk(tap_->m);
@@ -262,9 +323,16 @@ bool WirePort::feed(Receiver& r) {
         tap_->q.pop_front();
         tap_->cv.notify_all();
     }
-    if (!i.picture) {
+    if (route_) {
+        const auto& want = taken_[static_cast<std::size_t>(i.kind)][static_cast<std::size_t>(i.path)];
+        if (!want || !i.to || want->group != i.to->group || want->port != i.to->port ||
+            (!want->source.empty() && want->source != i.to->source))
+            return true;
+    }
+    if (i.kind == Essence::Ancillary) return true;   // nothing here reads it
+    if (i.kind == Essence::Audio) {
         SoundPacket p;
-        p.seq = i.seq;
+        p.seq = static_cast<std::uint16_t>(i.seq);
         p.rtp = i.rtp;
         p.arrival_tai_ns = i.arrival_tai_ns;
         const auto have = static_cast<std::size_t>(i.channels), want = static_cast<std::size_t>(fmt_.audio_channels);
@@ -277,7 +345,8 @@ bool WirePort::feed(Receiver& r) {
                 for (std::size_t c = 0; c < std::min(have, want); ++c) samples_[s * want + c] = i.samples[s * have + c];
             p.samples = samples_;
         }
-        r.sound(p);
+        if (route_) merge_.sound(static_cast<std::size_t>(i.path), p, r);
+        else r.sound(p);
         return true;
     }
     const auto w = static_cast<std::size_t>(i.width), h = static_cast<std::size_t>(i.height);
@@ -286,6 +355,8 @@ bool WirePort::feed(Receiver& r) {
     playout::unpack_luma8(i.v210->data(), rb, i.width, i.height, luma_.data(), i.field);
     Picture p;
     p.rtp = i.rtp;
+    p.seq = i.seq;
+    p.complete = i.complete;
     p.field = i.field;
     p.first_tai_ns = i.arrival_tai_ns;
     p.frame.data = luma_.data();
@@ -302,8 +373,14 @@ bool WirePort::feed(Receiver& r) {
         p.frame.chroma_height = (i.height + 1) / 2;
         p.frame.chroma_stride = i.width / 2;
     }
-    r.picture(p);
+    if (route_) merge_.picture(static_cast<std::size_t>(i.path), p, r);
+    else r.picture(p);
     return true;
+}
+
+std::optional<Paths> WirePort::paths() const {
+    if (!route_) return std::nullopt;
+    return merge_.state(tai_now_ns());
 }
 
 }  // namespace valid::net

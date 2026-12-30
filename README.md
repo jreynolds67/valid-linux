@@ -195,9 +195,59 @@ A real network card comes later.
 
 The output takes the same generator settings as the loopback input.
 
+### NMOS
+
+With an `"nmos"` object in the config (`config/valid.nmos.example.json`) VALID
+registers with the plant's NMOS registry (IS-04 v1.3 or v1.2), and a controller
+connects its inputs and moves its output (IS-05 v1.1 and v1.0). It does this for
+the output and for inputs on device `sim-output`, so far on the simulated network.
+
+| Setting | Default | What |
+|---|---|---|
+| `registry` | none | `"host:port"`, or a list of them, best first: the next is used when one fails. Can be changed in Settings › NMOS. |
+| `output_video`, `output_audio` | required with an `output` | Multicast address and port (`"233.252.0.1:5004"`) to send to until a controller, or Generator › NMOS, gives another. With two interfaces a list of two, red and blue. |
+| `output_ancillary` | not sent | The same for the ancillary data (ST 2110-40), which has the timecode. |
+| `port` | 3212 | Port of the Node and Connection APIs. It must be open to the registry and controllers. |
+| `address` | found | This machine's address as others reach it. Left out: the one used towards the registry. |
+| `interface` | that of `address` | Network interface of the streams, by name or address. A list of two makes every input and output stream one on two paths, red and blue (ST 2022-7). A port the system does not list, because a driver of ours has it, is given as `{"name": "red", "ip": "192.0.2.11", "mac": "..."}`. |
+| `system` | none | `"host:port"` of the plant's system server (IS-09), or a list. Asked once at the start, again until it answers. |
+| `host` | `0.0.0.0` | Address to listen on. The APIs have no password: whoever reaches the port can connect the inputs. |
+| `label` | `VALID` | Name shown in controllers. |
+| `state_file` | `nmos_state.json` | Ids and connections, so that a restart is the same device with the same connections. |
+
+An input that was never connected hears nothing. Connecting it to another source
+is a break like any other and clears its readings; the same connection made again
+disturbs nothing. When the registry refuses one resource, the others stay
+registered, what it refers to is checked in the registry and sent again if missing,
+and the reason is shown in Settings › NMOS (`log` in `/api/nmos` has the last 100
+exchanges).
+
+With one interface everything runs on red alone. With two (ST 2022-7) each packet
+is taken from whichever path has it, so losing one path, or some packets of both,
+moves no reading and is no break; Settings › Status shows how each path is doing.
+Both must carry the same packets: a second path that is connected to another
+sender is left out and said there. Connections made before blue was there are kept,
+on red, until the controller makes them again. A controller sees two paths, and a
+sender with one can still be connected.
+
+The inputs tell controllers which formats they take (BCP-004-01): those of the
+generator without 25 and 50 Hz, 4:2:2 10 bit, and 48 kHz sound with 0.125 or 1 ms
+packets. Of the system server's settings (IS-09) the heartbeat interval is used; its
+PTP domain is shown, and said in the events when the clock runs in another one.
+Its syslog server is not used.
+
+Generator › NMOS on the page shows where the output's streams go, and changes it.
+A controller sees the change, and can change it again.
+
+Not supported: finding the registry by DNS-SD, unicast, https and authorization.
+
+Checked with AMWA's NMOS Testing Tool: IS-04-01 (v1.3) and IS-05-01 (v1.1, v1.0)
+without a failure, with one path and with two; in IS-05-02 the two checks that send to a unicast address fail,
+because VALID refuses one.
+
 `"timecode": true` in `output`, or Generator › Picture › Send timecode on the
 page, gives every picture the time of day as SMPTE timecode, for the ancillary data
-(ST 2110-40; a real sender for it is still to come). The time is that of the QR
+(ST 2110-40, sent when NMOS has an `output_ancillary`). The time is that of the QR
 code's clock, in the PC's time zone. It is drop-frame at 29.97 and 59.94, which gains about 0.09 s a day, so like house
 timecode it is jammed once a day: set to the exact time at the jam sync time
 (Settings › Clock, behind the generator password) and counted from there until
@@ -519,6 +569,7 @@ reload.
 | `GET /api/listen.stream?l=1&r=2` | Sound of two channels (`r` left out: one on both sides), or of all with `mix=all` |
 | `GET /api/controls`, `POST /api/controls/<id>` | The controls; the body is `{"value": …}` |
 | `GET`/`PUT`/`DELETE /api/clock` | Time servers: read, save, back to the config's |
+| `GET`/`PUT`/`DELETE /api/nmos` | NMOS: state and connections; `{"registry": "host:port"}` to use another registry; `{"output": [{"kind": "video", "on": true, "to": ["233.252.0.1:5004"]}]}` to send elsewhere (kinds `video`, `audio`, `data`; an address for each path, `""` for none), `null` to where the config says; `DELETE`: back to the config's registry |
 | `GET`/`PUT /api/labels` | Channel names |
 | `GET`/`PUT`/`DELETE /api/ui` | Default columns: read, save, back to the config's |
 | `GET`/`PUT /api/generator` | Generator state; the `PUT` saves the text |

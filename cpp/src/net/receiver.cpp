@@ -105,6 +105,10 @@ void Receiver::follow(std::int64_t ticks, const Picture& p) {
 
 void Receiver::jump(const std::string& why, double t) {
     ++n_.jumps;
+    say(why, t);
+}
+
+void Receiver::say(const std::string& why, double t) {
     Item i;
     i.u.kind = source::Unit::Kind::Discontinuity;
     i.u.text = why;
@@ -155,9 +159,10 @@ void Receiver::drain(bool all) {
     while (!held_.empty()) {
         const auto it = held_.begin();
         if (it->first > next_seq_) {
-            if (held_.size() <= kReorder && !all) return;
-            const std::int64_t lost = it->first - next_seq_;
             const std::int64_t n = static_cast<std::int64_t>(it->second.samples.size()) / ch_;
+            const auto wait = std::max(kReorder, two_paths_ ? static_cast<std::size_t>(kReorderTwoPathsS * static_cast<double>(rate_) / static_cast<double>(n)) : 0);
+            if (held_.size() <= wait && !all) return;
+            const std::int64_t lost = it->first - next_seq_;
             const std::int64_t gap = lost * n;
             n_.lost += lost;
             next_seq_ = it->first;
@@ -254,6 +259,7 @@ void Receiver::picture(const Picture& p) {
     i.u.t_s = (static_cast<double>(first_tick_ - *t0_s_ * transport::kRtpRate) + *x0_ + static_cast<double>(n) * period) /
               static_cast<double>(transport::kRtpRate);
     i.u.host_ns = p.first_tai_ns - static_cast<std::int64_t>(transport::kTaiMinusUtc) * 1000000000;
+    last_picture_s_ = i.u.t_s;
     const video::Frame& f = p.frame;
     const auto copy = [](std::vector<std::uint8_t>& to, const std::uint8_t* from, std::ptrdiff_t stride, int w, int h) {
         to.resize(static_cast<std::size_t>(w) * static_cast<std::size_t>(h));
@@ -271,6 +277,20 @@ void Receiver::picture(const Picture& p) {
         i.u.frame.chroma_stride = f.chroma_width;
     }
     out_.push_back(std::move(i));   // a vector keeps its storage when moved: the frame's pointers hold
+}
+
+void Receiver::switched(const std::string& why) {
+    held_.clear();   // of the old source
+    flush();
+    if (!t0_s_) return;   // nothing came yet: nothing to end
+    say(why, std::max(heard_ ? sound_time(next_at_) : 0.0, last_picture_s_));
+    out_.back().u.signal_lost = true;
+    heard_ = false;
+    off_ = behind_ = 0;
+    x0_.reset();
+    last_n_ = -1;
+    stamps_.clear();
+    timer_.reset();
 }
 
 void Receiver::finish() {
@@ -316,7 +336,13 @@ source::Unit NetSource::next() {
         std::lock_guard<std::mutex> lk(m_);
         counts_ = rx_.counts();
         transport_ = rx_.transport();
+        paths_ = port_->paths();
     }
+}
+
+std::optional<Paths> NetSource::paths() const {
+    std::lock_guard<std::mutex> lk(m_);
+    return paths_;
 }
 
 transport::Reading NetSource::transport() const {

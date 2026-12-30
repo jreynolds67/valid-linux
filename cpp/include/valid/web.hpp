@@ -92,6 +92,7 @@
 #include <memory>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <span>
 #include <string>
@@ -248,6 +249,14 @@ public:
     // (JSON log, event history, browsers), so a reading that stepped
     // because the generator was changed can be explained later.
     void add_note(std::string text);
+    // The NMOS node's status_json() and set_registry(), for Settings > NMOS and
+    // /api/nmos; nullptr: there is none (any more).
+    struct Nmos {
+        std::function<std::string()> status;
+        std::function<void(const std::optional<std::string>&)> set_registry;
+        std::function<void(const json::Value*, const std::string& peer)> set_output;
+    };
+    void set_nmos(Nmos n);
     std::vector<std::string> take_notes();
     // Renders draft text for the placement preview (JSON, see genpanel).
     // Called on the server thread: it must be thread-safe and quick (it is
@@ -271,6 +280,8 @@ private:
                           const std::string& auth);
     // Access check shared by every request that changes something; on
     // refusal fills c.out and returns false.
+    void handle_nmos(Client& c, const std::string& method, const std::string& body, const std::string& content_type,
+                     const std::string& origin, const std::string& host, const std::string& auth);
     void handle_clock(Client& c, const std::string& method, const std::string& body, const std::string& content_type,
                       const std::string& origin, const std::string& host, const std::string& auth);
     void handle_ui(Client& c, const std::string& method, const std::string& body, const std::string& content_type,
@@ -331,6 +342,8 @@ private:
     std::string gen_lock_;
     std::vector<std::string> notes_;
     LayoutFn gen_layout_;
+    std::mutex nmos_m_;     // held for a call to one of them
+    Nmos nmos_;
     std::mutex layout_mu_;  // held for a layout call (see set_generator_layout)
     bool ui_saved_ = false;                // ui_hidden_ came from ui_file
     std::vector<std::string> ui_hidden_;   // the current default hidden columns

@@ -77,6 +77,8 @@ struct FlowInfo {
     std::string ptp_grandmaster;          // from a=ts-refclk:ptp=IEEE1588-2008:<gm>:<domain>
     std::optional<int> ptp_domain;
     std::string mediaclk;                 // a=mediaclk value
+    struct Path { std::string address, source; int port = 0; };
+    std::vector<Path> paths;              // where to listen: one, or both of an ST 2022-7 pair, the first first
     bool redundant = false;               // part of an ST 2022-7 a=group:DUP pair
     // Video only, from fmtp.
     int width = 0, height = 0;

@@ -27,6 +27,7 @@
 #include "valid/source.hpp"
 #include "valid/transport.hpp"
 
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -50,6 +51,7 @@ struct Picture {
     std::uint32_t rtp = 0;               // 90 kHz
     std::int64_t first_tai_ns = 0;       // when its first packet came in (the card's clock)
     bool complete = true;                // no packet of it missing
+    std::uint32_t seq = 0;               // the number of its first packet; only for Merge
     int field = -1;                      // interlaced: 0 upper, 1 lower; `frame` is then a whole picture made of it
     video::Frame frame;
 };
@@ -61,15 +63,33 @@ struct Counts {
 };
 
 inline constexpr std::size_t kReorder = 8;        // packets waited for one that is not there (1 ms at 0.125 ms)
+// With a second path, whose copy may come up to 10 ms later (ST 2022-7, class A).
+inline constexpr double kReorderTwoPathsS = 0.011;
 inline constexpr double kLongestFillS = 0.034;    // a longer loss is a discontinuity: two pictures
 
 inline constexpr std::size_t kFormatStands = 8;   // pictures in a row that agree on a new format
+
+struct PathState {                   // see merge.hpp
+    bool wanted = false;             // connected to something
+    long long packets = 0, lost = 0; // sound packets and pictures; a broken picture is lost
+    std::int64_t last_ns = 0;        // when something last came (TAI)
+    bool foreign = false;            // carries something else than the other path
+};
+using Paths = std::array<PathState, 2>;
 
 class Receiver {
 public:
     explicit Receiver(const profile::InputFormat& fmt);
     void sound(const SoundPacket& p);
     void picture(const Picture& p);
+    // A picture came broken on every path.
+    void missed_picture() { ++n_.pictures; ++n_.incomplete; }
+    // What is missing is waited for longer: a second path may still bring it.
+    void two_paths(bool on) { two_paths_ = on; }
+    // What comes from now on is from another source (or nothing comes). Said as
+    // a lost signal: no reading goes on across it, also where the timestamps
+    // of both sources happen to follow each other.
+    void switched(const std::string& why);
     // Nothing more comes: what was held back is passed on.
     void finish();
     // The next unit, valid until the next call; nullopt: nothing yet.
@@ -93,7 +113,8 @@ private:
     void restart_sound(std::int64_t at, const std::string& why);
     void append(std::span<const double> samples);
     void flush();
-    void jump(const std::string& why, double t);
+    void say(const std::string& why, double t);
+    void jump(const std::string& why, double t);   // say(), counted
     double picture_time(std::int64_t ticks) const;
     void follow(std::int64_t ticks, const Picture& p);
     bool fits(const Picture& p) const;
@@ -111,6 +132,7 @@ private:
     bool heard_ = false;
     std::int64_t next_seq_ = 0, next_at_ = 0;
     std::map<std::int64_t, Held> held_;  // by number
+    bool two_paths_ = false;
     int off_ = 0, behind_ = 0;           // packets in a row stamped elsewhere / numbered before the next
     std::vector<double> block_;          // from block_at_, not yet passed on
     std::int64_t block_at_ = 0;
@@ -120,6 +142,7 @@ private:
     std::optional<double> x0_;
     std::int64_t first_tick_ = 0;
     std::int64_t last_n_ = -1;
+    double last_picture_s_ = 0;
     std::deque<std::int64_t> stamps_;    // the last ones, all of pictures of this size:
     int width_ = 0, height_ = 0;
     bool fields_ = false;
@@ -134,6 +157,8 @@ public:
     virtual bool feed(Receiver& r) = 0;
     virtual std::string end_reason() const { return {}; }   // after feed() said false
     virtual void want_color(bool on) { (void)on; }          // before each feed()
+    // Of an input that can take a stream on two paths: how each is doing.
+    virtual std::optional<Paths> paths() const { return std::nullopt; }
     // SimPort: the source it sends (its generator can be changed while running).
     virtual source::Source* simulated() { return nullptr; }
 };
@@ -148,6 +173,7 @@ public:
     // Both from any thread.
     transport::Reading transport() const override;
     Counts counts() const;
+    std::optional<Paths> paths() const;
     source::Source* simulated() const { return port_->simulated(); }
 
 private:
@@ -157,6 +183,7 @@ private:
     mutable std::mutex m_;               // the three below
     profile::InputFormat fmt_;
     Counts counts_;
+    std::optional<Paths> paths_;
     transport::Reading transport_;
 };
 

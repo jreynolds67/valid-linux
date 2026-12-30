@@ -140,17 +140,43 @@ int cmd_run(int argc, char** argv) {
     bool retry_input = false;
     for (const auto& in : cfg.inputs) retry_input = retry_input || in.type == "st2110";
     if (retry_input || cfg.output_enabled) show("booting", "Opening the card");
+    // NMOS before the output and the inputs open, so that they start with the
+    // connections they had. Ends after them.
+    std::unique_ptr<nmos::Node> node;
+    const auto leave = [&](const std::string& why) {
+        json::Object o;
+        o.add("t", service::utc_now()).add("type", "error").add("message", why);
+        for (auto* os : out) { *os << o.str() << '\n'; os->flush(); }
+        std::fprintf(stderr, "valid run: %s\n", why.c_str());
+        return service::kError;
+    };
+    if (cfg.nmos_enabled) {
+        cfg.nmos.note = [&web](const std::string& text) {
+            if (web) web->add_note(text);
+            else std::fprintf(stderr, "valid run: %s\n", text.c_str());
+        };
+        node = std::make_unique<nmos::Node>(cfg.nmos);
+        try {
+            node->start();
+        } catch (const std::exception& e) {
+            return leave(std::string("nmos: ") + e.what());
+        }
+        std::fprintf(stderr, "valid run: NMOS node on port %d\n", node->port());
+        if (web) web->set_nmos({[&node] { return node->status_json(); }, [&node](const std::optional<std::string>& r) { node->set_registry(r); },
+                                [&node](const json::Value* list, const std::string& peer) { node->set_output(list, peer); }});
+    }
+    // The page's server must not ask a node that is gone.
+    struct Unhook {
+        web::Server* web;
+        ~Unhook() { if (web) web->set_nmos({}); }
+    } const unhook{node ? web.get() : nullptr};
     // Generator out (spec 15.3) first, so a loop through the network has signal on the wire when capture starts. Declared before
     // the inputs, so capture stops first.
     std::unique_ptr<playout::GeneratorOutput> output;
     try {
         output = service::open_output(cfg);
     } catch (const std::exception& e) {
-        json::Object o;
-        o.add("t", service::utc_now()).add("type", "error").add("message", e.what());
-        for (auto* os : out) { *os << o.str() << '\n'; os->flush(); }
-        std::fprintf(stderr, "valid run: %s\n", e.what());
-        return service::kError;
+        return leave(e.what());
     }
     if (output) std::fprintf(stderr, "valid run: generator out on %s\n", output->describe().c_str());
     // Every configured input (dual-input analysis: two at once).

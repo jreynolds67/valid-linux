@@ -39,6 +39,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 namespace fs = std::filesystem;
@@ -151,6 +152,103 @@ gen::GeneratorConfig parse_generator(const json::Value& in, const fs::path& base
         throw std::runtime_error(where + ": " + e.what());
     }
     return g;
+}
+
+// What a controller can connect: the inputs that listen to the network, and
+// the output. Each gets the route that its port will follow.
+void load_nmos(Config& c, const json::Value& n, const fs::path& base, const std::string& where) {
+    auto& o = c.nmos;
+    try {
+        const auto add = [&](const json::Value& v) {
+            if (!v.is_string()) throw std::runtime_error("registry must be an address or a list of addresses");
+            if (!v.as_string().empty()) o.registries.push_back(nmos::base_url(v.as_string()));
+        };
+        if (const auto* r = n.find("registry")) {
+            if (r->is_array()) for (const auto& v : r->as_array()) add(v);
+            else add(*r);
+        }
+        o.label = n.string("label").value_or(o.label);
+        o.host = n.string("host").value_or(o.host);
+        o.address = n.string("address").value_or("");
+        // One value, or a list of them.
+        const auto each = [&](const char* key, const auto& f) {
+            const auto* v = n.find(key);
+            if (!v || v->is_null()) return;
+            if (v->is_array()) for (const auto& x : v->as_array()) f(x);
+            else f(*v);
+        };
+        o.paths.clear();
+        each("interface", [&](const json::Value& v) {
+            nmos::PathConfig p;
+            if (v.is_string()) p.interface = v.as_string();
+            else if (v.is_object()) {
+                p.interface = v.string("name").value_or("");
+                p.ip = v.string("ip").value_or("");
+                p.mac = v.string("mac").value_or("");
+            }
+            if (p.interface.empty() && p.ip.empty()) throw std::runtime_error("interface must be a name, an address, or an object with \"name\" and \"ip\"");
+            o.paths.push_back(std::move(p));
+        });
+        if (o.paths.empty()) o.paths.emplace_back();
+        if (o.paths.size() > net::kPaths) throw std::runtime_error("interface can be two at most, red and blue");
+        each("system", [&](const json::Value& v) {
+            if (!v.is_string()) throw std::runtime_error("system must be an address or a list of addresses");
+            if (!v.as_string().empty()) o.systems.push_back(nmos::base_url(v.as_string()));
+        });
+        const double port = n.number("port").value_or(o.port);
+        if (!(port >= 0 && port <= 65535 && port == std::floor(port))) throw std::runtime_error("port must be 0-65535");
+        o.port = static_cast<int>(port);
+        o.state_file = resolve(base, n.string("state_file").value_or("nmos_state.json"));
+
+        for (auto& in : c.inputs) {
+            if (in.type != "st2110" || in.net_device == "sim") continue;   // "sim" is its own sender
+            in.route = std::make_shared<net::Route>();
+            const std::string name = "Input " + std::to_string(in.index + 1), key = "input" + std::to_string(in.index + 1);
+            for (const auto e : {net::Essence::Video, net::Essence::Audio}) {
+                nmos::ReceiverConfig r;
+                const bool video = e == net::Essence::Video;
+                r.key = key + (video ? "/video" : "/audio");
+                r.label = o.label + " " + name + (video ? " video" : " audio");
+                r.group = name;
+                r.essence = e;
+                r.route = in.route;
+                if (video)
+                    for (const auto& f : gen::all_formats())
+                        if (f.offered()) r.formats.push_back({f.name, f.width, f.height, f.fps_num, f.fps_den, f.interlaced});
+                o.receivers.push_back(std::move(r));
+            }
+        }
+        if (c.output_enabled) {
+            c.output_route = std::make_shared<net::Route>();
+            const auto& f = c.output_generator.format;
+            std::vector<std::pair<std::string, int>> used;
+            for (const auto e : {net::Essence::Video, net::Essence::Audio, net::Essence::Ancillary}) {
+                nmos::SenderConfig s;
+                const std::string kind = e == net::Essence::Video ? "video" : e == net::Essence::Audio ? "audio" : "ancillary";
+                const std::string setting = "output_" + kind;
+                each(setting.c_str(), [&](const json::Value& v) { s.to.push_back(nmos::multicast_address(v.is_string() ? v.as_string() : "", setting)); });
+                if (s.to.empty() && e == net::Essence::Ancillary) continue;   // then it is not sent
+                if (s.to.size() != o.paths.size())
+                    throw std::runtime_error(setting + (o.paths.size() == 2 ? " must be a list of two multicast addresses, one for each interface" : " must be one multicast address: there is one interface"));
+                for (const auto& a : s.to) {
+                    if (std::find(used.begin(), used.end(), a) != used.end()) throw std::runtime_error(setting + ": " + a.first + ":" + std::to_string(a.second) + " is given twice");
+                    used.push_back(a);
+                }
+                s.key = "output/" + kind;
+                s.label = o.label + " Output " + kind;
+                s.group = "Output";
+                s.essence = e;
+                s.route = c.output_route;
+                s.format = {f.name, f.width, f.height, f.fps_num, f.fps_den, f.interlaced};
+                s.channels = gen::kChannels;
+                o.senders.push_back(std::move(s));
+            }
+        }
+        if (o.receivers.empty() && o.senders.empty())
+            throw std::runtime_error("there is nothing to connect: it needs an \"output\", or an input that listens to the network");
+    } catch (const std::exception& e) {
+        throw std::runtime_error(where + ": " + e.what());
+    }
 }
 
 }  // namespace
@@ -420,6 +518,11 @@ Config load_config(const std::string& path) {
         c.web.generator = c.panel_enabled;
         c.web.fonts_dir = o.fonts_dir;
     }
+    if (const auto* n = doc.find("nmos")) {
+        if (!n->is_object()) throw std::runtime_error(path + ": \"nmos\" must be an object");
+        c.nmos_enabled = get_bool(*n, "enabled", true, path);
+        if (c.nmos_enabled) load_nmos(c, *n, base, path + ": nmos");
+    }
     // An old config's "display" (offset colour limits) is ignored: the page
     // colours offsets by the AV timing bar's own limits.
     return c;
@@ -445,7 +548,7 @@ std::unique_ptr<source::Source> open_source(const InputConfig& in, const std::at
         f.progressive = !v.interlaced;
         f.by_field = v.interlaced;
         f.audio_channels = in.net_channels;
-        return std::make_unique<net::NetSource>(std::make_unique<net::WirePort>(net::shared_wire(), f, stop));
+        return std::make_unique<net::NetSource>(std::make_unique<net::WirePort>(net::shared_wire(), f, stop, in.route));
     }
     if (in.type == "generator" || in.type == "st2110") {
         gen::LoopbackOptions o;
@@ -482,7 +585,7 @@ std::unique_ptr<playout::GeneratorOutput> open_output(const Config& cfg) {
     try {
         o.name = "simulated ST 2110 output";
         o.live_name = "network output";
-        o.open = [] { return std::make_unique<net::SimOutput>(net::shared_wire()); };
+        o.open = [route = cfg.output_route] { return std::make_unique<net::SimOutput>(net::shared_wire(), net::SimSendOptions{}, route); };
         return std::make_unique<playout::GeneratorOutput>(cfg.output_generator, o);
     } catch (const std::exception& e) {
         throw std::runtime_error(std::string("output: ") + e.what());
@@ -1450,7 +1553,14 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         else o.add_null("audio_filled");
         if (const auto* n = dynamic_cast<const net::NetSource*>(l.src)) {
             const auto c = n->counts();
-            o.add_raw("network", json::Object().add("sound_packets", c.packets).add("sound_lost", c.lost).add("sound_reordered", c.reordered)
+            std::string paths = "[";
+            if (const auto now = n->paths())
+                for (const auto& p : *now) {
+                    const double quiet_s = p.last_ns ? static_cast<double>(utc::system_ns() + static_cast<std::int64_t>(transport::kTaiMinusUtc) * 1000000000 - p.last_ns) * 1e-9 : -1;
+                    if (paths.size() > 1) paths += ',';
+                    paths += json::Object().add("connected", p.wanted).add("up", p.wanted && quiet_s >= 0 && quiet_s < 1).add("packets", p.packets).add("lost", p.lost).add("foreign", p.foreign).str();
+                }
+            o.add_raw("network", json::Object().add_raw("paths", paths + "]").add("sound_packets", c.packets).add("sound_lost", c.lost).add("sound_reordered", c.reordered)
                                      .add("sound_late", c.late).add("pictures", c.pictures).add("pictures_incomplete", c.incomplete)
                                      .add("timestamp_jumps", c.jumps).str());
         } else {
