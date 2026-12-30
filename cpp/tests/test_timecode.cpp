@@ -1,8 +1,6 @@
 // Timecode (valid/timecode.hpp): the labels of ST 12-1, how the count follows
-// the clock, and what leaves GeneratorOutput with each picture (mock card).
-#include "valid/decklink/capture.hpp"
-#include "valid/decklink/mock.hpp"
-#include "valid/decklink/playout.hpp"
+// the clock, and what leaves GeneratorOutput with each picture (simulated network).
+#include "sim_loop.hpp"
 #include "valid/gen/loopback.hpp"
 #include "valid/utc.hpp"
 #include "valid/timecode.hpp"
@@ -190,33 +188,55 @@ static bool until(const std::function<bool()>& f, double s) {
 // machine that builds for over 4 s, the second or third time round.
 constexpr double kOnAirS = 20;
 
+// A sender that will not send timecode the first time it is asked to.
+class Refusing final : public playout::Output {
+public:
+    Refusing(std::unique_ptr<playout::Output> to, std::shared_ptr<std::atomic<int>> refuse) : to_(std::move(to)), refuse_(std::move(refuse)) {}
+    void enable(const playout::Mode& m, int ch) override { to_->enable(m, ch); }
+    void schedule_frame(const std::uint8_t* p, long rb, std::int64_t k, const timecode::Timecode* tc) override { to_->schedule_frame(p, rb, k, tc); }
+    void schedule_audio(const std::int32_t* s, long n, std::int64_t at) override { to_->schedule_audio(s, n, at); }
+    bool send_timecode(bool on) override {
+        if (on && refuse_->load() > 0) { --*refuse_; return false; }
+        return to_->send_timecode(on);
+    }
+    void start(std::int64_t k) override { to_->start(k); }
+    void stop() override { to_->stop(); }
+    std::uint32_t buffered_frames() override { return to_->buffered_frames(); }
+    int min_preroll() const override { return to_->min_preroll(); }
+    std::optional<double> stream_time_s() override { return to_->stream_time_s(); }
+    void on_completion(playout::CompletionFn cb) override { to_->on_completion(std::move(cb)); }
+
+private:
+    std::unique_ptr<playout::Output> to_;
+    std::shared_ptr<std::atomic<int>> refuse_;
+};
+
 static void output(const char* format) {
-    decklink::MockOptions mo;
-    auto card = std::make_shared<decklink::MockCard>(mo);
-    card->leave_timecode_on();   // by a VALID that was ended hard
     gen::GeneratorConfig g;
     g.format = gen::find_format(format);
     g.show_qr = false;
-    decklink::PlayoutOptions po;
-    po.card = card;
-    po.local_offset_s = [](std::int64_t) { return std::int64_t(-5 * 3600); };
-    decklink::GeneratorOutput out(g, po);
-    CHECK(!card->timecode_stream_on());   // off before the first picture leaves
+    const auto refuse = std::make_shared<std::atomic<int>>(0);
+    LoopOptions lo;
+    lo.out.local_offset_s = [](std::int64_t) { return std::int64_t(-5 * 3600); };
+    lo.wrap = [refuse](std::unique_ptr<playout::Output> o) { return std::make_unique<Refusing>(std::move(o), refuse); };
+    Loop loop(g, lo);
+    auto& out = *loop.out;
+    const auto sent = [&] { return loop.wire->timecodes(); };
     const double fps = g.format.fps();
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
-    CHECK(card->timecodes().empty());   // off unless asked for
+    CHECK(sent().empty());   // off unless asked for
 
-    card->refuse_timecode(1);
+    *refuse = 1;
     out.set_timecode(true);
     CHECK(until([&] { return out.stats().timecode_refused; }, kOnAirS));
-    CHECK(card->timecodes().empty());
-    CHECK(until([&] { return card->timecodes().size() > std::size_t(3 * fps); }, 12));   // tried again after 5 s
-    CHECK(!out.stats().timecode_refused && card->timecode_stream_on());
+    CHECK(sent().empty());
+    CHECK(until([&] { return sent().size() > std::size_t(3 * fps); }, 12));   // tried again after 5 s
+    CHECK(!out.stats().timecode_refused);
 
     // One on every picture, each the next of the last, and the time of day
     // at which that picture leaves.
-    const auto tcs = card->timecodes();
-    const std::int64_t f0 = card->out_frame0_utc_ns();
+    const auto tcs = sent();
+    const std::int64_t f0 = out.stats().qr_utc_frame0_ns;   // by the RTP timestamps: test_sim_output.cpp
     long long gaps = 0;
     double worst = 0;
     std::int64_t last_k = -1;
@@ -235,9 +255,10 @@ static void output(const char* format) {
 
     out.set_timecode(false);
     CHECK(until([&] { return !out.settings().timecode; }, kOnAirS));
-    const auto n = card->timecodes().size();
+    std::this_thread::sleep_for(std::chrono::seconds(1));   // the pictures made before still carry theirs
+    const auto n = sent().size();
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
-    CHECK(card->timecodes().size() == n && !card->timecode_stream_on());
+    CHECK(sent().size() == n);
     CHECK(out.stats().reopens == 0);
 }
 
@@ -318,7 +339,7 @@ static void read_back(source::Source& src, const gen::GeneratorConfig& g, const 
     std::printf("  %s: %d pictures, %d not read, %d numbers, at most %.3f s from now\n", what, frames, unread, steps, worst);
     CHECK(frames == 150 && unread == 0);
     CHECK(steps >= 70 && steps <= 80);   // two pictures a number, but where the clock is taken again
-    CHECK(worst < 1.5);                  // the pictures wait in the card before they leave
+    CHECK(worst < 1.5);                  // the pictures wait before they leave
 }
 
 static void burned_in() {
@@ -362,17 +383,9 @@ static void burned_in() {
         gen::LoopbackSource src(g, {});
         read_back(src, g, "loopback");
     }
-    decklink::MockOptions mo;
-    auto card = std::make_shared<decklink::MockCard>(mo);
-    decklink::PlayoutOptions po;
-    po.card = card;
-    decklink::GeneratorOutput out(g, po);
-    decklink::CaptureOptions co;
-    co.card = card;
-    co.mode = g.format.name;
-    decklink::DeckLinkSource in(co);
-    read_back(in, g, "card");
-    CHECK(!out.settings().timecode && card->timecodes().empty());   // only in the picture
+    Loop loop(g);
+    read_back(*loop.in, g, "network");
+    CHECK(!loop.out->settings().timecode && loop.wire->timecodes().empty());   // only in the picture
 }
 
 int main() {

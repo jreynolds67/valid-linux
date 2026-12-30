@@ -6,17 +6,15 @@
 //     generator frame in full.
 //  3. A field unpacks to its own lines, unmoved, and the mean of its
 //     neighbours between them.
-//  4. Generator -> mock card -> reader: two pictures a frame, half a frame
+//  4. Generator -> simulated network -> reader: two pictures a frame, half a frame
 //     apart, and the offsets that the same generator reads in 1080p.
-//  5. The default pre-roll fits the card's sound buffer.
+//  5. The output starts with the default pre-roll at every frame rate.
 //  6. An interlaced file, written and read back: the generator's fields, in
 //     order (skipped without ffmpeg).
 //  7. The in-app loopback, which cannot do interlaced, says so.
 //
 //   test_interlaced <docs/profiles dir> <tests/profiles dir>
-#include "valid/decklink/capture.hpp"
-#include "valid/decklink/mock.hpp"
-#include "valid/decklink/playout.hpp"
+#include "sim_loop.hpp"
 #include "valid/playout/v210.hpp"
 #include "valid/gen/file_output.hpp"
 #include "valid/gen/loopback.hpp"
@@ -77,15 +75,15 @@ static void test_fields(const std::string& i, const std::string& p) {
 
 static void test_program(const std::string& fmt) {
     const auto cfg = config(fmt);
-    auto p = decklink::GeneratorOutput::build(cfg);
+    auto p = playout::GeneratorOutput::build(cfg);
     const gen::Generator g(cfg);
     const int W = cfg.format.width, H = cfg.format.height;
-    const long rb = decklink::v210_row_bytes(W);
+    const long rb = playout::v210_row_bytes(W);
     std::vector<std::uint8_t> want(size_t(rb) * H), got;
     int bad = 0;
     for (int k = 0; k < cfg.format.frames_per_cycle + cfg.lead_in_frames; k += (k > 26 && k < 34) ? 1 : 5) {
         playout::pack_rows(g.video_frame(k), 0, H, want.data(), rb);
-        decklink::GeneratorOutput::frame_bytes(*p, k, got);
+        playout::GeneratorOutput::frame_bytes(*p, k, got);
         bad += got != want;
     }
     if (bad) std::printf("  %s: %d frame(s) differ from a full pack\n", fmt.c_str(), bad);
@@ -99,7 +97,7 @@ static void test_unpack() {
     for (auto& v : f.y) v = std::uint16_t(64 + rng() % 877);
     for (auto& v : f.cb) v = std::uint16_t(64 + rng() % 897);
     for (auto& v : f.cr) v = std::uint16_t(64 + rng() % 897);
-    const long rb = decklink::v210_row_bytes(w);
+    const long rb = playout::v210_row_bytes(w);
     std::vector<std::uint8_t> buf(size_t(rb) * h), whole(size_t(w) * h), one(whole.size());
     playout::pack_rows(f, 0, h, buf.data(), rb);
     playout::unpack_luma8(buf.data(), rb, w, h, whole.data());
@@ -130,20 +128,10 @@ struct Reading {
     int locked = 0;
 };
 
-// The generator out of the mock card, back in, and read.
+// The generator out on the simulated network, back in, and read.
 static Reading read(const gen::GeneratorConfig& cfg, const std::string& profile_path, double seconds) {
-    decklink::MockOptions mo;
-    mo.realtime = false;
-    auto card = std::make_shared<decklink::MockCard>(mo);
-    decklink::CaptureOptions co;
-    co.card = card;
-    co.mode = cfg.format.name;
-    co.block_when_full = true;
-    decklink::DeckLinkSource src(co);
-    decklink::PlayoutOptions po;
-    po.card = card;
-    po.preroll_frames = 8;
-    decklink::GeneratorOutput out(cfg, po);
+    Loop loop(cfg, {.realtime = false});
+    auto& src = *loop.in;
 
     const auto fmt = src.format();
     const double field_s = 1.0 / fmt.fps();
@@ -156,31 +144,34 @@ static Reading read(const gen::GeneratorConfig& cfg, const std::string& profile_
     live::Analyzer an(lc);
     double last = -1, first = -1;
     std::int64_t last_host = 0;
-    int uneven = 0, notes = 0, run = 0, wrong_run = 0;
+    int uneven = 0, notes = 0, moved = 0;
+    double sound_end = -1;
     for (;;) {
         const auto u = src.next();
         if (u.kind == source::Unit::Kind::End) break;
         if (u.kind == source::Unit::Kind::Frame) {
             if (first < 0) first = u.t_s;
             if (last >= 0 && std::abs(u.t_s - last - field_s) > 1e-6) ++uneven;
-            if (cfg.format.interlaced && run == 1 && std::llabs(u.host_ns - last_host - std::llround(1e9 * field_s)) > 2) ++uneven;
+            if (last >= 0 && std::llabs(u.host_ns - last_host - std::llround(1e9 * field_s)) > 2) ++uneven;
             last = u.t_s;
             last_host = u.host_ns;
-            ++run;
             an.push_frame(u.frame, u.t_s);
             if (u.t_s - first > seconds) break;
         } else if (u.kind == source::Unit::Kind::Audio) {
-            wrong_run += run != cfg.format.fields();   // every picture of the frame before its sound
-            run = 0;
+            // Each block of sound begins where the last one ended.
+            if (sound_end >= 0 && std::abs(u.t_s - sound_end) > 1e-9) ++moved;
+            sound_end = u.t_s + double(u.audio.size() / size_t(u.channels)) / fmt.sample_rate;
             an.push_audio(u.audio, u.channels, u.t_s);
         } else {
             notes += first >= 0;   // before the first picture: the signal coming up
+            if (first >= 0) std::printf("  break at %.3f s: %s\n", u.t_s, u.text.c_str());
         }
         an.take_events();
         an.take_measurements();
     }
     an.flush();
-    CHECK(uneven == 0 && notes == 0 && wrong_run == 0);
+    if (uneven || notes || moved) std::printf("  delivery: %d uneven, %d breaks, %d blocks of sound out of place\n", uneven, notes, moved);
+    CHECK(uneven == 0 && notes == 0 && moved == 0);
     Reading r;
     for (const auto& c : an.snapshot().channels) {
         r.ms.push_back(c.headline_ms.value_or(NAN));
@@ -189,22 +180,15 @@ static Reading read(const gen::GeneratorConfig& cfg, const std::string& profile_
     return r;
 }
 
-// The default pre-roll fits the card's sound buffer (one second, in the mock
-// too) at every frame rate, before playback starts and while it runs.
+// Every frame rate starts and keeps on with the default pre-roll, which never
+// is more than half a second.
 static void test_preroll(const std::string& fmt) {
-    decklink::PlayoutOptions po;
-    po.card = std::make_shared<decklink::MockCard>(decklink::MockOptions{});
-    try {
-        decklink::GeneratorOutput out(config(fmt), po);
-        std::this_thread::sleep_for(std::chrono::milliseconds(1500));
-        const auto s = out.stats();
-        if (!s.error.empty()) std::printf("  %s: %s\n", fmt.c_str(), s.error.c_str());
-        CHECK(s.error.empty() && s.displayed > 0);
-        CHECK(double(s.scheduled - s.displayed - s.late - s.dropped) <= 0.5 * gen::find_format(fmt).fps());
-    } catch (const std::exception& e) {
-        std::printf("  %s: %s\n", fmt.c_str(), e.what());
-        CHECK(!"the output starts");
-    }
+    Loop loop(config(fmt));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    const auto s = loop.out->stats();
+    if (!s.error.empty()) std::printf("  %s: %s\n", fmt.c_str(), s.error.c_str());
+    CHECK(s.error.empty() && s.displayed > 0 && s.reopens == 0);
+    CHECK(double(s.scheduled - s.displayed - s.late - s.dropped) <= 0.5 * gen::find_format(fmt).fps());
 }
 
 static void test_file(const std::string& i, const std::string& p) {
@@ -281,9 +265,9 @@ int main(int argc, char** argv) {
     test_program("1080i59.94");
     test_unpack();
 
-    CHECK(!decklink::find_mode("1080i59.94").progressive && decklink::find_mode("1080i59.94").fps_num == 30000);
-    CHECK(decklink::match_mode(1920, 1080, 30000, 1001, false)->name == "1080i59.94");
-    CHECK(decklink::match_mode(1920, 1080, 30000, 1001, true)->name == "1080p29.97");
+    CHECK(!playout::find_mode("1080i59.94").progressive && playout::find_mode("1080i59.94").fps_num == 30000);
+    CHECK(playout::match_mode(1920, 1080, 30000, 1001, false)->name == "1080i59.94");
+    CHECK(playout::match_mode(1920, 1080, 30000, 1001, true)->name == "1080p29.97");
 
     for (const char* f : {"1080i59.94", "1080i50", "1080p59.94", "1080p29.97", "1080p23.98"}) test_preroll(f);
 

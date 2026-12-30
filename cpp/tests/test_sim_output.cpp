@@ -11,6 +11,7 @@
 //  timing    in real time: pictures leave on the PTP grid, the QR code's time
 //            and the timecode are those of the moment each one leaves, and a
 //            sender that runs dry starts picture and sound anew together.
+#include "sim_loop.hpp"
 #include "valid/live.hpp"
 #include "valid/net/sim_output.hpp"
 #include "valid/playout/generator_output.hpp"
@@ -37,42 +38,13 @@ static int failures = 0;
         }                                                               \
     } while (0)
 
-static profile::InputFormat input_format(const gen::VideoFormat& v, int channels = 16) {
-    profile::InputFormat f;
-    f.width = v.width;
-    f.height = v.height;
-    f.fps_num = v.fps_num * v.fields();
-    f.fps_den = v.fps_den;
-    f.progressive = !v.interlaced;
-    f.by_field = v.interlaced;
-    f.audio_channels = channels;
-    return f;
-}
-
-struct Loop {
-    std::shared_ptr<net::SimWire> wire = std::make_shared<net::SimWire>();
-    std::unique_ptr<net::NetSource> in;                    // listens before anything is sent
-    std::unique_ptr<playout::GeneratorOutput> out;
-    Loop(const gen::GeneratorConfig& g, bool realtime, int channels = 16, const char* opened_for = nullptr) {
-        in = std::make_unique<net::NetSource>(std::make_unique<net::WirePort>(wire, input_format(opened_for ? gen::find_format(opened_for) : g.format, channels)));
-        playout::PlayoutOptions o;
-        o.name = "simulated";
-        o.open = [w = wire, realtime] {
-            net::SimSendOptions s;
-            s.realtime = realtime;
-            return std::make_unique<net::SimOutput>(w, s);
-        };
-        out = std::make_unique<playout::GeneratorOutput>(g, o);
-    }
-};
-
 static void picture() {
     for (const char* name : {"720p59.94", "1080p25", "1080i59.94"}) {
         gen::GeneratorConfig g;
         g.format = gen::find_format(name);
         g.show_qr = false;   // its time is not the same twice
         gen::Generator want(g);
-        Loop l(g, false, 5);
+        Loop l(g, {.realtime = false, .channels = 5});
         const int W = g.format.width, H = g.format.height;
         const long rb = playout::v210_row_bytes(W);
         std::vector<std::uint8_t> v210(static_cast<std::size_t>(rb) * H), luma(static_cast<std::size_t>(W) * H);
@@ -144,7 +116,7 @@ static void readings(const std::string& dir) {
     lo.realtime = false;
     gen::LoopbackSource direct(g, lo);
     const auto a = read(dir, direct, 40);
-    Loop l(g, false);
+    Loop l(g, {.realtime = false});
     const auto b = read(dir, *l.in, 40);
     CHECK(a.locked >= 80 && std::abs(b.locked - a.locked) <= 16 && b.resets == 0);
     CHECK(std::abs(a.lo - b.lo) < 0.001 && std::abs(a.hi - b.hi) < 0.001);
@@ -157,13 +129,13 @@ static void interlaced(const std::string& dir) {
     i.format = gen::find_format("1080i59.94");
     p.audio.global_offset_ms = i.audio.global_offset_ms = 5;
     Read a, b;
-    { Loop l(p, false); a = read(dir, *l.in, 40, "/valid8_1080p5994.json"); }
-    { Loop l(i, false); b = read(dir, *l.in, 40, "/valid8_1080p5994.json"); }
+    { Loop l(p, {.realtime = false}); a = read(dir, *l.in, 40, "/valid8_1080p5994.json"); }
+    { Loop l(i, {.realtime = false}); b = read(dir, *l.in, 40, "/valid8_1080p5994.json"); }
     CHECK(a.locked >= 80 && std::abs(b.locked - a.locked) <= 16 && b.resets == 0);
     CHECK(std::abs(a.lo - 4.9896) < 0.005 && std::abs(a.lo - b.lo) < 0.005 && std::abs(a.hi - b.hi) < 0.005);
     // An input opened for another format follows it.
     for (const char* opened : {"1080p59.94", "720p59.94", "1080p29.97"}) {
-        Loop l(i, false, 16, opened);
+        Loop l(i, {.realtime = false, .opened_for = opened});
         source::Unit u;
         int pictures = 0, before = 0;
         double last = NAN;
@@ -185,7 +157,7 @@ static void timing(const char* format) {
     g.format = gen::find_format(format);
     g.timecode = true;
     {
-        Loop l(g, true);
+        Loop l(g);
         long long pictures = 0;
         while (pictures < 400) pictures += l.in->next().kind == source::Unit::Kind::Frame;
         const auto grid = l.in->transport();

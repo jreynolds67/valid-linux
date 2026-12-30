@@ -6,20 +6,18 @@
 //  3. Unwrapping tolerates a host clock hours off.
 //  4. Rasters and the lines + pixels conversion.
 //  5. Timer states: NoPtp, Waiting, Unlocked, Measuring, reset.
-//  6. End to end: generator -> mock ST 2110 card -> DeckLinkSource reads the
-//     mock's offset from the grid; a mock without PTP and the in-app
-//     loopback report NO_PTP with the reason; a source moving against the
-//     grid and stamps stopping are followed.
+//  6. End to end: a simulated sender's offset from the grid is read through
+//     the network receiver, also when it moves; the in-app loopback reports
+//     NO_PTP with the reason.
 //
 //   test_transport
-#include "valid/decklink/capture.hpp"
-#include "valid/decklink/mock.hpp"
-#include "valid/decklink/playout.hpp"
 #include "valid/gen/loopback.hpp"
+#include "valid/net/sim_port.hpp"
 #include "valid/transport.hpp"
 
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <random>
 #include <string>
 
@@ -151,7 +149,7 @@ static void test_timer_states() {
     feed(10, n + 5);
     auto rd = t.reading();
     CHECK(rd.state == tp::State::Measuring && std::fabs(rd.offset_us - 3 * tick_us()) < 1e-6);
-    CHECK(!rd.ptp_locked);  // card did not say
+    CHECK(!rd.ptp_locked);  // nobody said
     t.set_ptp(false, 1200);
     rd = t.reading();
     CHECK(rd.state == tp::State::Unlocked && rd.margin_ns && *rd.margin_ns == 1200);
@@ -166,83 +164,34 @@ static void test_timer_states() {
     CHECK(t.reading().state == tp::State::NoPtp && t.reading().why.find("stopped") != std::string::npos);
 }
 
-// Generator -> mock card -> DeckLinkSource; returns the reading after
-// `frames` frames.
-static tp::Reading card_reading(bool ptp, double offset_us, int frames) {
-    decklink::MockOptions mo;
-    mo.realtime = false;
-    mo.ptp = ptp;
-    mo.ptp_offset_ns = std::llround(offset_us * 1000);
-    auto card = std::make_shared<decklink::MockCard>(mo);
-    decklink::CaptureOptions co;
-    co.card = card;
-    co.mode = "720p59.94";
-    co.block_when_full = true;
-    decklink::DeckLinkSource src(co);
-    decklink::PlayoutOptions po;
-    po.card = card;
-    po.preroll_frames = 8;
+// Pictures sent `offset_us` off the grid, or by turns, through the network.
+static tp::Reading network_reading(std::function<double(long long)> offset_us, int frames) {
     gen::GeneratorConfig gc;
     gc.format = gen::find_format("720p59.94");
-    decklink::GeneratorOutput out(gc, po);
-    int n = 0;
-    while (n < frames) {
-        const auto u = src.next();
-        if (u.kind == source::Unit::Kind::End) break;
-        if (u.kind == source::Unit::Kind::Frame) ++n;
-    }
+    gen::LoopbackOptions lo;
+    lo.realtime = false;
+    net::SimOptions so;
+    so.on_picture = [&](long long n, net::Picture& p, net::Receiver& r) {
+        p.rtp += static_cast<std::uint32_t>(std::llround(offset_us(n) * 0.09));
+        r.picture(p);
+    };
+    net::NetSource src(std::make_unique<net::SimPort>(std::make_unique<gen::LoopbackSource>(gc, lo), 16, std::move(so)));
+    for (int n = 0; n < frames;) n += src.next().kind == source::Unit::Kind::Frame;
     return src.transport();
 }
 
 static void test_end_to_end() {
     for (double off : {0.0, 250.0, -3000.0, 7000.0}) {
-        const auto rd = card_reading(true, off, 120);
-        std::printf("  mock card %+.0f us: %s %+.1f us (%lld lines %lld px), spread %.1f us, %d frames\n", off,
+        const auto rd = network_reading([off](long long) { return off; }, 120);
+        std::printf("  sender %+.0f us off: %s %+.1f us (%lld lines %lld px), spread %.1f us, %d frames\n", off,
                     tp::state_name(rd.state), rd.offset_us, rd.lines, rd.pixels, rd.max_us - rd.min_us, rd.frames);
         CHECK(rd.state == tp::State::Measuring);
         CHECK(std::fabs(rd.offset_us - off) <= tick_us() + 1e-6);
         CHECK(rd.max_us - rd.min_us <= tick_us() + 1e-6);
     }
-    {
-        const auto rd = card_reading(false, 0, 60);
-        CHECK(rd.state == tp::State::NoPtp && rd.why.find("no RTP") != std::string::npos);
-    }
-    // The source moves against the grid, then stamps stop.
-    {
-        decklink::MockOptions mo;
-        mo.realtime = false;
-        mo.ptp = true;
-        mo.ptp_offset_ns = 500000;
-        auto card = std::make_shared<decklink::MockCard>(mo);
-        decklink::CaptureOptions co;
-        co.card = card;
-        co.mode = "720p59.94";
-        co.block_when_full = true;
-        decklink::DeckLinkSource src(co);
-        decklink::PlayoutOptions po;
-        po.card = card;
-        po.preroll_frames = 8;
-        gen::GeneratorConfig gc;
-        gc.format = gen::find_format("720p59.94");
-        decklink::GeneratorOutput out(gc, po);
-        auto frames = [&](int k) {
-            for (int n = 0; n < k;) {
-                const auto u = src.next();
-                if (u.kind == source::Unit::Kind::End) return;
-                if (u.kind == source::Unit::Kind::Frame) ++n;
-            }
-        };
-        frames(60);
-        CHECK(src.transport().state == tp::State::Measuring);
-        card->set_ptp(true, -500000);
-        frames(90);
-        CHECK(std::fabs(src.transport().offset_us + 500) <= tick_us() + 1e-6);
-        card->set_ptp(false, 0);
-        frames(60);
-        const auto rd = src.transport();
-        std::printf("  stamps stopped: %s (%s)\n", tp::state_name(rd.state), rd.why.c_str());
-        CHECK(rd.state == tp::State::NoPtp && rd.why.find("stopped") != std::string::npos);
-    }
+    // The source moves against the grid.
+    const auto rd = network_reading([](long long n) { return n < 60 ? 500.0 : -500.0; }, 150);
+    CHECK(rd.state == tp::State::Measuring && std::fabs(rd.offset_us + 500) <= tick_us() + 1e-6);
     // The in-app loopback has no PTP clock and says so.
     {
         gen::LoopbackOptions lo;

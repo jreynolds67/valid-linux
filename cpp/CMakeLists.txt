@@ -194,7 +194,7 @@ endif()
 # ST 2110 on a plain network card: the receiver, and a simulated input.
 add_library(valid_net src/net/receiver.cpp src/net/sim_port.cpp src/net/sim_output.cpp)
 target_include_directories(valid_net PUBLIC include)
-target_link_libraries(valid_net PUBLIC valid_playout valid_transport valid_st2110)
+target_link_libraries(valid_net PUBLIC valid_playout valid_transport valid_st2110 valid_core)   # each uses the other: InputFormat
 
 target_link_libraries(valid_core PUBLIC Threads::Threads valid_net valid_gen valid_decklink valid_transport valid_st2110 valid_qr valid_utc)
 if(WIN32)
@@ -351,7 +351,7 @@ add_test(NAME generator_roundtrip COMMAND sh "${CMAKE_CURRENT_SOURCE_DIR}/tests/
 set_tests_properties(generator_roundtrip PROPERTIES SKIP_RETURN_CODE 77)
 
 add_executable(test_timecode tests/test_timecode.cpp)
-target_link_libraries(test_timecode PRIVATE valid_decklink)
+target_link_libraries(test_timecode PRIVATE valid_core)
 add_test(NAME timecode COMMAND test_timecode)
 set_tests_properties(timecode PROPERTIES RUN_SERIAL TRUE)   # as decklink_realtime below
 
@@ -382,7 +382,7 @@ add_test(NAME format_change_service COMMAND test_format_change "${CMAKE_CURRENT_
 add_test(NAME format_change_two_inputs COMMAND test_format_change "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles" service two)
 
 add_executable(test_source_switch tests/test_source_switch.cpp)
-target_link_libraries(test_source_switch PRIVATE valid_core valid_decklink)
+target_link_libraries(test_source_switch PRIVATE valid_core)
 add_test(NAME source_switch COMMAND test_source_switch "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles")
 # Latency and Content need generators that run in real time.
 set_tests_properties(source_switch PROPERTIES RUN_SERIAL TRUE)
@@ -407,15 +407,15 @@ add_test(NAME net_service_output COMMAND test_net_service "${CMAKE_CURRENT_SOURC
 set_tests_properties(net_service net_service_output PROPERTIES RUN_SERIAL TRUE)   # its generators run in real time
 
 add_executable(test_missing_sound tests/test_missing_sound.cpp)
-target_link_libraries(test_missing_sound PRIVATE valid_core valid_decklink)
+target_link_libraries(test_missing_sound PRIVATE valid_core)
 add_test(NAME missing_sound COMMAND test_missing_sound "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles")
 
 add_executable(test_interlaced tests/test_interlaced.cpp)
-target_link_libraries(test_interlaced PRIVATE valid_core valid_decklink)
+target_link_libraries(test_interlaced PRIVATE valid_core)
 add_test(NAME interlaced COMMAND test_interlaced "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles" "${CMAKE_CURRENT_SOURCE_DIR}/tests/profiles")
 
 add_executable(test_transport tests/test_transport.cpp)
-target_link_libraries(test_transport PRIVATE valid_core valid_decklink)
+target_link_libraries(test_transport PRIVATE valid_core)
 add_test(NAME transport COMMAND test_transport)
 
 add_executable(test_service tests/test_service.cpp)

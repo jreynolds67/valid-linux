@@ -1,11 +1,8 @@
 // Input 2 is routed from our output to a source without a QR code and back,
-// with two seconds without a signal at each switch, as seen on the DeckLink IP
-// HD Optical. Nothing read from one source may be shown for the next.
+// with two seconds without a signal at each switch. Nothing read from one source may be shown for the next.
 //
 //   test_source_switch <profiles dir>
-#include "valid/decklink/capture.hpp"
-#include "valid/decklink/mock.hpp"
-#include "valid/decklink/playout.hpp"
+#include "sim_loop.hpp"
 #include "valid/gen/loopback.hpp"
 #include "valid/json.hpp"
 #include "valid/service.hpp"
@@ -36,16 +33,16 @@ namespace {
 
 constexpr double kFirstS = 26, kOtherS = 24, kGapS = 2, kLastS = 26;
 
-// A card's input that is routed to another generator for a while.
+// An input that is routed to another generator for a while.
 class Routed final : public source::Source {
 public:
-    Routed(const decklink::CaptureOptions& card, const gen::GeneratorConfig& other) : card_(card), other_(other, {}) {}
-    profile::InputFormat format() const override { return card_.format(); }
-    std::string describe() const override { return "routed card"; }
-    const char* source_class() const override { return "mock"; }
+    Routed(std::unique_ptr<net::NetSource> in, const gen::GeneratorConfig& other) : in_(std::move(in)), other_(other, {}) {}
+    profile::InputFormat format() const override { return in_->format(); }
+    std::string describe() const override { return "routed input"; }
+    const char* source_class() const override { return "st2110"; }
     source::Unit next() override {
         for (;;) {
-            source::Unit u = card_.next();   // read all the time, so that it does not fall behind
+            source::Unit u = in_->next();   // read all the time, so that it does not fall behind
             if (u.kind == source::Unit::Kind::End) return u;
             if (first_s_ < 0) first_s_ = u.t_s;
             const double t = u.t_s - first_s_;
@@ -63,7 +60,7 @@ public:
             }
             if (part % 2 != 0) continue;
             if (part != 2) return u;
-            // As many units from the other one as come from the card.
+            // As many units from the other one as come from ours.
             source::Unit o = other_.next();
             while (o.kind != source::Unit::Kind::End && !shift_) {   // what waited since it started
                 if (o.kind == source::Unit::Kind::Frame) shift_ = u.t_s - o.t_s;
@@ -75,7 +72,7 @@ public:
     }
 
 private:
-    decklink::DeckLinkSource card_;
+    std::unique_ptr<net::NetSource> in_;
     gen::LoopbackSource other_;
     double first_s_ = -1;
     std::optional<double> shift_;
@@ -86,25 +83,16 @@ private:
 
 int main(int argc, char** argv) {
     if (argc < 2) return 2;
-    decklink::MockOptions mo;
-    mo.realtime = true;
-    auto card = std::make_shared<decklink::MockCard>(mo);
     gen::GeneratorConfig g;
     g.format = gen::find_format("720p59.94");
-    decklink::PlayoutOptions po;
-    po.card = card;
-    decklink::GeneratorOutput out(g, po);
+    std::atomic<bool> stop{false};
+    Loop loop(g);
+    const auto one = loop.listen(g.format, 16, &stop);
+    auto heard = loop.listen(g.format, 16, &stop);
     std::this_thread::sleep_for(std::chrono::milliseconds(1500));   // so that the other one is out of step
     g.show_qr = false;
 
-    std::atomic<bool> stop{false};
-    decklink::CaptureOptions c1, c2;
-    c1.mode = c2.mode = "720p59.94";
-    c1.stop = c2.stop = &stop;
-    c1.card = card;
-    c2.card = decklink::mock_tap(card, 0);
-    decklink::DeckLinkSource one(c1);
-    Routed two(c2, g);
+    Routed two(std::move(heard), g);
 
     service::Config cfg;
     cfg.mode = "VALID";
@@ -114,10 +102,10 @@ int main(int argc, char** argv) {
     std::thread end([&] {
         std::this_thread::sleep_for(std::chrono::duration<double>(kFirstS + kOtherS + 2 * kGapS + kLastS));
         stop = true;
-        one.interrupt();
+        one->interrupt();
         two.interrupt();
     });
-    const auto sum = service::run(cfg, {&one, &two}, {&log}, stop);
+    const auto sum = service::run(cfg, {one.get(), &two}, {&log}, stop);
     end.join();
     CHECK(sum.exit_code == 0);
 
