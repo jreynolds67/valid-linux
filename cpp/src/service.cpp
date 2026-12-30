@@ -321,18 +321,10 @@ Config load_config(const std::string& path) {
     }
 
     {
-        bool card = c.output_enabled && c.output_device != "mock";
-        for (const auto& in : c.inputs) card = card || (in.type == "decklink" && in.decklink_device != "mock");
-        c.startup_boot_wait_s = card ? 120 : 0;
-        c.startup_reopen_s = card ? 60 : 0;
         std::string routes_file = "input_routes.json";
         if (const auto* s = doc.find("startup")) {
             if (!s->is_object()) throw std::runtime_error(path + ": \"startup\" must be an object");
-            c.startup_boot_wait_s = s->number("boot_wait_s").value_or(c.startup_boot_wait_s);
-            c.startup_reopen_s = s->number("reopen_s").value_or(c.startup_reopen_s);
             routes_file = s->string("routes_file").value_or(routes_file);
-            if (!(c.startup_boot_wait_s >= 0 && c.startup_boot_wait_s <= 86400 && c.startup_reopen_s >= 0 && c.startup_reopen_s <= 86400))
-                throw std::runtime_error(path + ": startup.boot_wait_s and reopen_s must be 0-86400");
         }
         for (auto& in : c.inputs)
             if (in.type == "decklink" && in.decklink_device != "mock" && !routes_file.empty())
@@ -503,14 +495,6 @@ Config load_config(const std::string& path) {
     if (c.output_enabled && c.inputs.size() > 1)
         for (auto& in : c.inputs) in.decklink_grouped = true;
     return c;
-}
-
-std::string ready_in(double seconds) {
-    const int s = static_cast<int>(std::ceil(seconds));
-    if (s <= 0) return "Almost ready";
-    char b[48];
-    std::snprintf(b, sizeof b, "Ready in %d:%02d", s / 60, s % 60);
-    return b;
 }
 
 std::unique_ptr<source::Source> open_source(const InputConfig& in, const std::atomic<bool>* stop) {
@@ -702,15 +686,6 @@ struct Lane : Reading {
     double self_cal_from = -1;
     std::vector<double> self_cal_deltas;
     std::set<long long> self_cal_cycles;
-    int locked(const live::Snapshot& s) const {
-        return static_cast<int>(std::count_if(s.channels.begin(), s.channels.end(),
-                                              [](const auto& c) { return c.status == analysis::Status::Locked; }));
-    }
-    // The reopen after the launch: channels LOCKED when it was asked for, and
-    // whether the reader has got to it.
-    int launch_locked = 0;
-    bool launch_reopened = false;
-
     std::optional<calibration::Entry> kcal_for(std::string_view mode) const {
         return mode == "GLASS" ? kcal_glass : kcal_valid;
     }
@@ -897,21 +872,8 @@ double queued_bytes_per_s(const profile::InputFormat& f) {
     return double(f.width) * f.height * f.fps() + double(f.sample_rate) * f.audio_channels * sizeof(double);
 }
 
-// Slow picture copies to the card in a second that put the inputs in doubt:
-// single ones do no harm, the hold-ups that did had about ten.
-constexpr long long kSlowCopiesPerS = 5;
-// Their readings are then withheld until the copies have been calm for a
-// while and the inputs are reopened, and that not sooner than kReopenWait
-// after the last time: reopening starts the tone estimates again, and that
-// work can itself slow the copies, which must not go round in a circle.
-constexpr std::chrono::seconds kCopiesCalm{3}, kReopenWait{60};
-
 // Latency this far below 0 is not measuring noise.
 constexpr double kLatencySlackMs = 2.0;
-// The booting screen waits no longer than this for the readings after that
-// reopen: what was LOCKED before may be gone.
-constexpr double kLaunchReadingsMaxS = 45.0;
-
 // Asks each card for its ST 2110 state about once a second, on a thread of
 // its own: a driver call per value and flow, which must not hold up the
 // measuring of either input. For display and the log only.
@@ -1462,42 +1424,6 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         if (was.input == st2110::InputKind::Ip && ip_layout(was) != ip_layout(l.ip_now))
             lane_event(l, t, "2110 audio layout changed: " + l.ip_now.text);
     };
-    // The inputs are reopened once, a while after the launch: by then the PC
-    // and the signals are settled, whatever happened to the inputs while they
-    // were not. The page shows its booting screen until that is done and its
-    // readings are back; the readings before it are in the status and the log.
-    bool reopen_due = cfg.startup_reopen_s > 0 && std::any_of(lanes.begin(), lanes.end(), [](const auto& l) {
-        return dynamic_cast<const decklink::DeckLinkSource*>(l->src) != nullptr;
-    });
-    bool launching = reopen_due;
-    const auto reopen_at = std::chrono::steady_clock::now() + std::chrono::duration<double>(cfg.startup_reopen_s);
-    auto check_startup = [&] {
-        if (!reopen_due || std::chrono::steady_clock::now() < reopen_at) return;
-        reopen_due = false;
-        for (auto& l : lanes)
-            if (auto* card = dynamic_cast<decklink::DeckLinkSource*>(l->src)) {
-                l->launch_locked = l->locked(*l->snapshot());
-                l->launch_reopened = false;
-                card->distrust("the launch is over: reopening the input once more", true);
-            }
-    };
-    auto booting = [&]() -> std::string {
-        const bool resetting = std::any_of(lanes.begin(), lanes.end(), [](const auto& l) {
-            const auto* card = dynamic_cast<const decklink::DeckLinkSource*>(l->src);
-            return card && card->resetting();
-        });
-        if (launching) {
-            const double left = std::chrono::duration<double>(reopen_at - std::chrono::steady_clock::now()).count();
-            // The reader can be seconds behind the card: what was LOCKED must
-            // be so again on this side of the reopen.
-            const bool back = !reopen_due && !resetting && std::all_of(lanes.begin(), lanes.end(), [](const auto& l) {
-                return l->launch_locked == 0 || (l->launch_reopened && l->locked(*l->snapshot()) >= l->launch_locked);
-            });
-            launching = !back && left > -kLaunchReadingsMaxS;
-            if (launching) return ready_in(left + kLaunchReadingsS);
-        }
-        return resetting ? "Resetting the inputs" : "";
-    };
     // What the page shows about one input, and that input's line in the log.
     auto status = [&](Lane& l, bool with_events) {
         const double t = l.stream_t;
@@ -1589,7 +1515,7 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
             .add("source", l.src_class)
             .add("format", l.fmt.describe()).add("picture_format", l.other_raster).add("profile", glass_shown ? std::string() : l.prof.name)
             .add("profile_verified", l.prof.verified)
-            .add("profile_overridden", l.overridden).add("calibrated", shown_kcal.has_value()).add("calibrating", l.self_cal).add("booting", booting())
+            .add("profile_overridden", l.overridden).add("calibrated", shown_kcal.has_value()).add("calibrating", l.self_cal)
             .add("k_cal_ms", shown_kcal ? std::optional<double>(shown_kcal->k_cal_ms) : std::nullopt, 4)
             .add("k_cal_key", glass_shown ? l.glass_cal_mode : std::string("VALID"))
             .add("cycle_period_s", s.cycle_period_s, 6).add("blits_period_s", blits_period, 3);
@@ -1716,9 +1642,6 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
     decklink::GeneratorOutput::Stats out_seen;
     auto next_out_check = std::chrono::steady_clock::now(), next_slow_log = next_out_check;
     long long slow_logged = 0;
-    bool in_doubt = false;  // the copies were held up and the inputs are not reopened yet
-    std::chrono::steady_clock::time_point last_held_up;
-    std::optional<std::chrono::steady_clock::time_point> reopened_at;
     auto check_output = [&] {
         if (!output) return;
         const auto now = std::chrono::steady_clock::now();
@@ -1755,22 +1678,6 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         if (st.send.restarts > out_seen.send.restarts)
             event(stream_t, "generator out: picture and sound started again together, " + st.send.restart_reason + " (" +
                                 std::to_string(st.send.restarts) + " in total)");
-        // Seen on the DeckLink IP HD Optical with two inputs: copies held up
-        // for seconds (a Windows service working on memory) tore the received
-        // sound, which then stayed out of place until the input was reopened.
-        if (multi && st.send.slow_copies - out_seen.send.slow_copies >= kSlowCopiesPerS) {
-            in_doubt = true;
-            last_held_up = now;
-        }
-        if (in_doubt) {
-            for (auto& l : lanes)
-                if (auto* card = dynamic_cast<decklink::DeckLinkSource*>(l->src))
-                    card->distrust("the card's output was held up, which can put received sound out of place");
-            if (now - last_held_up >= kCopiesCalm && (!reopened_at || now - *reopened_at >= kReopenWait)) {
-                in_doubt = false;   // not called again: the inputs reopen
-                reopened_at = now;
-            }
-        }
         if (st.send.slow_copies > slow_logged && now >= next_slow_log) {
             char b[160];
             std::snprintf(b, sizeof b, "generator out: %lld slow picture copies to the card, over %.1f ms (slowest %.1f ms)",
@@ -1894,7 +1801,6 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
                     if (u.signal_lost) l.forget_source(u.t_s);
                     if (u.clock_restarted) {
                         l.input_utc.reset();
-                        l.launch_reopened = true;
                     }
                     if (done.now) {
                         static_cast<Reading&>(l) = *done.now;
@@ -1915,7 +1821,6 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
             l.on_reader([&l, t = l.stream_t] { l.an->restart("analysis error", t); });
         }
         if (!done.error.empty()) analysis_failed(l, done.error.c_str());
-        check_startup();
         check_output();
         check_clock(first.stream_t);
         check_ip(l, l.stream_t);
@@ -2008,8 +1913,7 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
                     bell.cv.wait_for(lk, std::chrono::milliseconds(20));
                 }
                 apply_controls();
-                check_startup();
-                check_output();   // its health does not wait for an input
+                        check_output();   // its health does not wait for an input
             }
             // Input watchdog: after kInputStallS with nothing from an input,
             // stop showing its old readings. Only an input with nothing left

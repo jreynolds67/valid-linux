@@ -219,14 +219,8 @@ software card whose output is wired to its own input, so
 `config/valid.decklink-mock.example.json` runs generator → card → reader with
 no hardware, exercising everything but the SDK calls.
 
-With a real card, VALID leaves it alone until the PC has been up for two
-minutes, and reopens the inputs once, a minute after its own launch. The page
-shows a booting screen with a countdown until the readings are back after that,
-about 80 s in all; the status, the log and the output go on meanwhile. `"startup": {"boot_wait_s": 120, "reopen_s": 60}`
-sets both, 0 turns either off. The up time does not restart when Windows is
-shut down and switched on again with Fast Startup, only with Restart. On an
-ST 2110 card every launch also sends about a second of black in another
-format first (docs/FINDINGS.md 6.10).
+Every launch on an ST 2110 card first sends about a second of black in another
+format (docs/FINDINGS.md 6.10).
 
 An ST 2110 card comes back from a restart of Windows with its output off and
 nothing connected to its inputs. VALID switches its output on at every start,
