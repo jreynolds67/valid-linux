@@ -173,7 +173,7 @@ std::vector<FlashEvent> detect_flashes(std::span<const double> metric,
 
 // The vertex of a flash with damaged parts of the picture left out. An ST 2110
 // card can hand over a few rows from one or two pictures earlier (docs/
-// FINDINGS.md 6.19): invisible in a still picture, but during the flash they
+// FINDINGS.md 6.20): invisible in a still picture, but during the flash they
 // pull the centroid of the whole disc up to 1.5 ms late. Each strip of the
 // disc is timed on its own; those that disagree with the rest are left out,
 // and the vertex is taken from what remains as detect_flashes takes it. With

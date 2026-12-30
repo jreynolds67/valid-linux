@@ -26,7 +26,6 @@ constexpr double kEnvS = 0.0005;           // envelope window
 constexpr double kClickTolS = 0.0006;      // click position tolerance
 constexpr double kOffHalfS = 0.003;        // off-lag window half width
 constexpr double kNoToneS = 9.0;           // no train for this long: NO_TONE
-constexpr double kAudioTolS = 0.005;       // audio timestamp jump = discontinuity
 
 std::string fmt(const char* f, ...) {
     char buf[256];
@@ -371,7 +370,7 @@ void Analyzer::push_audio(std::span<const double> interleaved, int channels, dou
     const std::size_t n = interleaved.size() / static_cast<std::size_t>(channels);
     if (audio_t0_) {
         const double predicted = audio_time(audio_next_);
-        if (std::abs(t_s - predicted) > kAudioTolS)
+        if (std::abs(t_s - predicted) > cfg_.audio_tolerance_s)
             reset(fmt("audio packet at %.6f s, expected %.6f s", t_s, predicted), t_s);
     }
     if (!audio_t0_) {

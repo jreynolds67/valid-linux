@@ -57,6 +57,7 @@ struct Config {
     // Operator ROI in source pixels {x, y, w, h}; empty = find the phone.
     std::optional<std::array<int, 4>> roi;
     int filter_window = 3;              // rolling median length (cycles)
+    double audio_tolerance_s = 0.005;  // as live::Config::audio_tolerance_s
     double pair_window_s = 1.0;         // |audio - video| accepted for a pair
     double step_floor_ms = 10.0;        // step reset floor: hand-held cycles scatter by several ms; a real step is >= 1 frame
     double step_sigma_factor = 3.0;

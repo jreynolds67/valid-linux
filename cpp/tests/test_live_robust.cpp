@@ -322,6 +322,55 @@ static void stream_stops(const std::string& dir) {
     }
 }
 
+// Sound that goes missing without a word: the packets after it close up, but
+// carry their right times. Taken as it comes, every later reading is off by
+// what is missing, LOCKED. A reader held to half a sample starts anew instead.
+static void closed_up_sound(const std::string& dir) {
+    gen::GeneratorConfig g;
+    g.format = gen::find_format("720p59.94");
+    gen::LoopbackOptions o;
+    o.realtime = false;
+    double clean = NAN;
+    for (const auto& [lost, tolerance] : {std::pair(0, 0.5 / 48000), {6, 1e-3}, {6, 0.5 / 48000}, {1, 0.5 / 48000}}) {
+        gen::LoopbackSource src(g, o);
+        live::Config cfg;
+        cfg.format = src.format();
+        cfg.profile = profile::load(dir + "/valid8_720p5994.json");
+        cfg.audio_tolerance_s = tolerance;
+        live::Analyzer an(cfg);
+        bool cut = false;
+        int resets = 0, locked = 0, wrong = 0;
+        double last = NAN;
+        for (;;) {
+            const auto u = src.next();
+            if (u.t_s >= 60) break;
+            if (u.kind == source::Unit::Kind::Frame) an.push_frame(u.frame, u.t_s);
+            else if (u.kind == source::Unit::Kind::Audio) {
+                const int skip = !cut && u.t_s > 25 ? lost : 0;
+                cut = cut || skip > 0;
+                an.push_audio(u.audio.subspan(static_cast<std::size_t>(skip * u.channels)), u.channels, u.t_s + skip / 48000.0);
+            }
+            for (const auto& e : an.take_events()) resets += e.text.starts_with("discontinuity");
+            for (const auto& m : an.take_measurements()) {
+                if (m.status != analysis::Status::Locked) continue;
+                last = m.delta_ms;
+                if (std::isnan(clean) && lost == 0) clean = last;
+                if (u.t_s < 45) continue;
+                ++locked;
+                wrong += std::abs(last - clean) > 0.005;
+            }
+        }
+        std::printf("%d samples lost, held to %.4f ms: %d new starts, %d LOCKED readings from 45 s, %d off, last %+.4f (clean %+.4f)\n",
+                    lost, tolerance * 1e3, resets, locked, wrong, last, clean);
+        CHECK(locked >= 32);
+        if (tolerance > 1e-4) {   // what a coarse limit lets through
+            CHECK(resets == 0 && std::abs(last - clean + 0.125) < 0.005);
+        } else {
+            CHECK(resets == (lost ? 1 : 0) && wrong == 0);
+        }
+    }
+}
+
 // Gaussian picture noise from the first frame (a noisy camera chain or an
 // analogue hop). Lock-on used to fail at sigma 1 code value: the noise
 // floor exceeded 10% of the motion peak and filled the frame. Each run must
@@ -653,7 +702,7 @@ int main(int argc, char** argv) {
         {"tone_switch", tone_switch},     {"voice_idents", voice_idents},   {"stream_stops", stream_stops},
         {"noisy_picture", noisy_picture}, {"noisy_audio", noisy_audio},
         {"damaged_picture", damaged_picture}, {"old_rows", old_rows},
-        {"digits_in_picture", digits_in_picture},
+        {"digits_in_picture", digits_in_picture}, {"closed_up_sound", closed_up_sound},
     };
     int ran = 0;
     for (const auto& c : cases)

@@ -63,6 +63,11 @@ struct Config {
     double video_window_cycles = 4.0;  // hand fit window
     double audio_history_s = 12.0;     // per-channel audio kept (spec 5.2: >= 10 s)
     int filter_window = 5;             // rolling median length (spec 7.3)
+    // Sound whose time is further than this from its place after the samples
+    // before it is a discontinuity. Sound lost without a word shifts every
+    // later reading by its length, so an input that knows its times to the
+    // sample is held to half a sample (service.cpp).
+    double audio_tolerance_s = 1e-3;
     // Step reset: a cycle further than max(factor*sigma, floor) from the
     // window median restarts the window there at once (shown on its first
     // cycle, settling as cycles follow); a one-cycle glitch shows for that

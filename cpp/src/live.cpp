@@ -55,7 +55,6 @@ constexpr double kClockReach = 1.5;
 constexpr double kOtherMotion = 0.5;
 constexpr int kLeaveOutMargin = 12;
 constexpr double kFrameTolerance = 0.5;   // fraction of a frame period
-constexpr double kAudioTolerance = 1e-3;  // s; packet time vs sample count
 // An f0 estimate reads the largest power of two of samples within this
 // (5.46 s at 48 kHz): its transform of the whole window then costs half
 // what 6 s did.
@@ -654,7 +653,7 @@ void Analyzer::push_audio(std::span<const double> interleaved, int channels, dou
     const std::size_t n = interleaved.size() / static_cast<std::size_t>(channels);
     if (audio_t0_) {
         const double predicted = audio_time(audio_next_);
-        if (std::abs(t_s - predicted) > kAudioTolerance)
+        if (std::abs(t_s - predicted) > cfg_.audio_tolerance_s)
             reset_measurement(fmt("audio packet at %.6f s, expected %.6f s", t_s, predicted), t_s);
     }
     if (!audio_t0_) {
