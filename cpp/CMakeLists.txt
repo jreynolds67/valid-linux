@@ -139,7 +139,7 @@ target_include_directories(valid_playout PUBLIC include)
 target_link_libraries(valid_playout PUBLIC valid_gen valid_utc Threads::Threads)
 
 # ST 2110 on a plain network card: the receiver, and a simulated input.
-add_library(valid_net src/net/receiver.cpp src/net/merge.cpp src/net/anc.cpp src/net/sound.cpp src/net/sim_port.cpp src/net/sim_output.cpp)
+add_library(valid_net src/net/receiver.cpp src/net/merge.cpp src/net/anc.cpp src/net/sound.cpp src/net/stamp_check.cpp src/net/sim_port.cpp src/net/sim_output.cpp)
 target_include_directories(valid_net PUBLIC include)
 target_link_libraries(valid_net PUBLIC valid_playout valid_transport valid_st2110 valid_core)   # each uses the other: InputFormat
 
@@ -345,6 +345,11 @@ set_tests_properties(sim_output_timing PROPERTIES RUN_SERIAL TRUE)   # against t
 add_executable(test_net_sound tests/test_net_sound.cpp)
 target_link_libraries(test_net_sound PRIVATE valid_net)
 add_test(NAME net_sound COMMAND test_net_sound)
+
+add_executable(test_stamp_check tests/test_stamp_check.cpp)
+target_link_libraries(test_stamp_check PRIVATE valid_net)
+add_test(NAME stamp_check COMMAND test_stamp_check)
+set_tests_properties(stamp_check PROPERTIES RUN_SERIAL TRUE)   # partly against the clock
 
 add_executable(test_net_service tests/test_net_service.cpp)
 target_link_libraries(test_net_service PRIVATE valid_core)

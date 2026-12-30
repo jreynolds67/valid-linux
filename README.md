@@ -174,6 +174,8 @@ The rest, with their defaults:
 | `network.ptp.device` | none | The network card whose PTP clock UTC is taken from, ahead of the time servers. So far only `"sim"`, a simulated one. |
 | `network.ptp.domain` | 0 | The plant's PTP domain, 0 to 127. A clock in another domain is not used. |
 | `network.ptp.poll_s`, `window_s`, `lock_ns`, `silent_s`, `steady_s`, `hold_ppm` | 0.25, 30, 1000, 5, 2, 1 | Limits for trusting the card's clock (`cpp/include/valid/ptp.hpp`). Provisional: not tried on a card yet. |
+| `network.stamp_check.limit_us` | 0 | A move of the packets' timestamps by more than this is said in the log. 0: learned from how steady they are at first. |
+| `network.stamp_check.window_s`, `learn`, `times`, `least_card_us`, `least_us` | 1, 10, 4, 25, 500 | How that is learned (`cpp/include/valid/net/stamp_check.hpp`). Provisional too. |
 | `clock.timecode_jam_time` | "00:00" | Local time of day, `"HH:MM"`, at which the generator's timecode is set to the exact time; use that of the house timecode. One saved on the page (Settings › Clock) wins. |
 | `clock.settings_file` | `clock_settings.json` | Where the page saves the servers and the jam time. |
 | `glass.distance_m` | 0 | Phone to microphone, up to 50 m: the sound's way is taken off the reading. 0 leaves it in. |
@@ -322,6 +324,14 @@ the time servers otherwise. When PTP is lost, VALID goes on from it with a
 growing margin of error until the time servers are the better source. `clock` in
 the status says which is in use (`from`: `ptp`, `ptp_held`, `ntp` or `os`), and
 the log says when it changes. So far this runs on a simulated PTP clock only.
+
+**Packets.** A sound packet does not say how many channels it has. The input
+takes that from the sender's SDP, checks it against the packets' sizes and
+timestamps, and leaves sound out that does not fit, with the reason in the
+status and the log (`network.sound_refused`). It takes as many channels as the
+sender has, up to its own `channels`. All the time it also compares the packets'
+timestamps with their arrival, and says in the log when the card's stamps, the
+sender's sound or its pictures move or drift. That changes no reading.
 
 **Transport timing** (`cpp/include/valid/transport.hpp`): each received
 frame's 90 kHz RTP timestamp (locked to PTP) is compared

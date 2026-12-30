@@ -144,6 +144,7 @@ public:
     void want_color(bool on) override { color_ = on; }
     std::optional<Paths> paths() const override;
     std::string sound_refused() const override;
+    Stamps stamps() const override { return Stamps::Simulated; }
 
 private:
     std::shared_ptr<SimWire::Tap> tap_;

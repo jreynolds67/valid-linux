@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 
 namespace valid::net {
 
@@ -333,6 +334,8 @@ bool WirePort::feed(Receiver& r) {
             (!want->source.empty() && want->source != i.to->source))
             return true;
     }
+    // Not for a wire that does not run in real time.
+    const std::int64_t now = tai_now_ns(), handed = std::llabs(now - i.arrival_tai_ns) < 10000000000 ? now : 0;
     if (i.kind == Essence::Ancillary) return true;   // nothing here reads it
     if (i.kind == Essence::Audio) {
         auto& in = sound_[static_cast<std::size_t>(i.path)];
@@ -343,8 +346,9 @@ bool WirePort::feed(Receiver& r) {
                 r.channels(in.channels());
             }
         }
-        const auto p = in.take(static_cast<std::uint16_t>(i.seq), i.rtp, i.arrival_tai_ns, i.sound);
+        auto p = in.take(static_cast<std::uint16_t>(i.seq), i.rtp, i.arrival_tai_ns, i.sound);
         if (!p) return true;
+        p->handed_tai_ns = handed;
         if (route_) merge_.sound(static_cast<std::size_t>(i.path), *p, r);
         else r.sound(*p);
         return true;
@@ -359,6 +363,7 @@ bool WirePort::feed(Receiver& r) {
     p.complete = i.complete;
     p.field = i.field;
     p.first_tai_ns = i.arrival_tai_ns;
+    p.handed_tai_ns = handed;
     p.frame.data = luma_.data();
     p.frame.width = i.width;
     p.frame.height = i.height;

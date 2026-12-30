@@ -46,6 +46,13 @@ std::optional<std::pair<int, int>> rate_of(const std::deque<std::int64_t>& stamp
 }
 
 constexpr std::int64_t kAskPtpNs = 100000000;
+constexpr std::int64_t kOldestStampNs = 1000000000;
+constexpr std::int64_t kStampAheadNs = 1000;   // two clocks were compared to get it
+
+// A count of a media clock since the PTP epoch, without its rounding: in two parts, to fit.
+std::int64_t ns_of(std::int64_t ticks, std::int64_t rate) {
+    return ticks / rate * 1000000000 + ticks % rate * 1000000000 / rate;
+}
 
 std::optional<long long> margin(const ptp::State& s) {
     if (!s.facts.offset_ns) return std::nullopt;
@@ -60,9 +67,9 @@ transport::Timer timer_for(const profile::InputFormat& f) {
 
 }  // namespace
 
-Receiver::Receiver(const profile::InputFormat& fmt)
+Receiver::Receiver(const profile::InputFormat& fmt, StampCheck check)
     : fmt_(fmt), ch_(fmt.audio_channels), rate_(static_cast<std::int64_t>(std::llround(fmt.sample_rate))),
-      timer_(timer_for(fmt)) {}
+      timer_(timer_for(fmt)), check_(std::move(check)) {}
 
 void Receiver::origin(std::int64_t tai_ns) {
     // A second early, so that what arrived just after it can lie before it.
@@ -111,6 +118,7 @@ void Receiver::follow(std::int64_t ticks, const Picture& p) {
     timer_.set_ptp(ptp_locked_, ptp_margin_ns_);
     x0_.reset();
     last_n_ = -1;
+    check_.reset();
 }
 
 void Receiver::jump(const std::string& why, double t) {
@@ -194,6 +202,7 @@ void Receiver::sound(const SoundPacket& p) {
     origin(p.arrival_tai_ns);
     ++n_.packets;
     const std::int64_t at = unwrap(p.rtp, p.arrival_tai_ns, rate_);
+    check_.sound(p.handed_tai_ns, p.arrival_tai_ns, p.arrival_tai_ns + true_add_ns_ - ns_of(at, rate_));
     if (!heard_) {
         heard_ = true;
         next_seq_ = p.seq;
@@ -226,6 +235,7 @@ void Receiver::picture(const Picture& p) {
     origin(p.first_tai_ns);
     ++n_.pictures;
     const std::int64_t v = unwrap(p.rtp, p.first_tai_ns, transport::kRtpRate);
+    check_.picture(p.handed_tai_ns, p.first_tai_ns, p.first_tai_ns + true_add_ns_ - ns_of(v, transport::kRtpRate));
     follow(v, p);
     if (!fits(p)) return;   // perhaps a new format: see follow()
     if (p.field <= 0) timer_.on_frame(p.rtp, static_cast<double>(p.first_tai_ns) * 1e-9);
@@ -295,7 +305,13 @@ void Receiver::ptp(std::optional<bool> locked, std::optional<long long> margin_n
     timer_.set_ptp(locked, margin_ns);
 }
 
+void Receiver::true_time(std::optional<std::int64_t> add_ns) {
+    check_.absolute(add_ns.has_value());
+    true_add_ns_ = add_ns.value_or(0);
+}
+
 void Receiver::switched(const std::string& why) {
+    check_.reset();
     held_.clear();   // of the old source
     flush();
     if (!t0_s_) return;   // nothing came yet: nothing to end
@@ -334,7 +350,17 @@ std::optional<source::Unit> Receiver::pop() {
     return current_.u;
 }
 
-NetSource::NetSource(std::unique_ptr<Port> port) : port_(std::move(port)), rx_(port_->format()), fmt_(port_->format()) {}
+std::int64_t CardStamps::arrival_tai_ns(std::int64_t stamp_tai_ns, std::int64_t now_tai_ns) {
+    if (const auto s = card_.to_system(stamp_tai_ns)) {
+        const std::int64_t at = *s + utc::kTaiMinusUtcNs;
+        if (at <= now_tai_ns + kStampAheadNs && at > now_tai_ns - kOldestStampNs) return std::min(at, now_tai_ns);
+    }
+    ++replaced_;
+    return now_tai_ns;
+}
+
+NetSource::NetSource(std::unique_ptr<Port> port, const StampSettings& check)
+    : port_(std::move(port)), rx_(port_->format(), StampCheck(check, port_->stamps())), fmt_(port_->format()) {}
 
 profile::InputFormat NetSource::format() const {
     std::lock_guard<std::mutex> lk(m_);
@@ -357,13 +383,18 @@ source::Unit NetSource::next() {
             return end;
         }
         port_->want_color(want_color());
-        if (const auto* card = utc::process_clock().card()) {
+        auto& clock = utc::process_clock();
+        if (const auto* card = clock.card()) {
             const std::int64_t now = utc::system_ns();
             if (now - asked_ptp_ns_ > kAskPtpNs) {
                 asked_ptp_ns_ = now;
                 const auto s = card->state();
                 rx_.ptp(s.locked, margin(s));
+                by_ptp_ = clock.status().from == utc::From::Ptp;
+                if (s.steps != card_steps_) rx_.stamps().reset();   // said already, and stamps from around then mean nothing
+                card_steps_ = s.steps;
             }
+            rx_.true_time(by_ptp_ ? std::optional(clock.to_utc(now) - now) : std::nullopt);
         }
         if (!port_->feed(rx_)) {
             ended_ = true;
@@ -374,6 +405,10 @@ source::Unit NetSource::next() {
         transport_ = rx_.transport();
         paths_ = port_->paths();
         sound_refused_ = port_->sound_refused();
+        stamps_replaced_ = port_->stamps_replaced();
+        counts_.stamp_moves = rx_.stamps().moves();
+        for (auto& e : rx_.stamps().take_events())
+            if (events_.size() < 100) events_.push_back(std::move(e));   // nobody may be asking
     }
 }
 
@@ -394,6 +429,16 @@ std::optional<st2110::CardReport> NetSource::ip_report() const {
 std::optional<Paths> NetSource::paths() const {
     std::lock_guard<std::mutex> lk(m_);
     return paths_;
+}
+
+long long NetSource::stamps_replaced() const {
+    std::lock_guard<std::mutex> lk(m_);
+    return stamps_replaced_;
+}
+
+std::vector<std::string> NetSource::take_events() const {
+    std::lock_guard<std::mutex> lk(m_);
+    return std::exchange(events_, {});
 }
 
 std::string NetSource::sound_refused() const {

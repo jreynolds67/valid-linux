@@ -382,6 +382,21 @@ Config load_config(const std::string& path) {
             if (!(*to > 0)) throw std::runtime_error(where + "." + key + " must be a number > 0");
         }
     }
+    net::StampSettings stamp_check;
+    if (const auto* k = network ? network->find("stamp_check") : nullptr) {
+        const std::string where = path + ": network.stamp_check";
+        if (!k->is_object()) throw std::runtime_error(where + " must be an object");
+        auto& s = stamp_check;
+        s.limit_us = k->number("limit_us").value_or(0);
+        if (!(s.limit_us >= 0)) throw std::runtime_error(where + ".limit_us must be a number >= 0");
+        const double learn = k->number("learn").value_or(s.learn);
+        if (!(learn >= 2 && learn <= 1000 && learn == std::floor(learn))) throw std::runtime_error(where + ".learn must be 2-1000");
+        s.learn = static_cast<int>(learn);
+        for (const auto& [key, to] : {std::pair{"window_s", &s.window_s}, std::pair{"times", &s.times}, std::pair{"least_card_us", &s.least_card_us}, std::pair{"least_us", &s.least_us}}) {
+            *to = k->number(key).value_or(*to);
+            if (!(*to > 0)) throw std::runtime_error(where + "." + key + " must be a number > 0");
+        }
+    }
     if (const auto* k = doc.find("clock")) {
         if (!k->is_object()) throw std::runtime_error(path + ": \"clock\" must be an object");
         c.clock.ntp_server = k->string("ntp_server").value_or(c.clock.ntp_server);
@@ -542,6 +557,7 @@ Config load_config(const std::string& path) {
     }
     // An old config's "display" (offset colour limits) is ignored: the page
     // colours offsets by the AV timing bar's own limits.
+    for (auto& in : c.inputs) in.stamp_check = stamp_check;
     return c;
 }
 
@@ -565,7 +581,7 @@ std::unique_ptr<source::Source> open_source(const InputConfig& in, const std::at
         f.progressive = !v.interlaced;
         f.by_field = v.interlaced;
         f.audio_channels = in.net_channels;
-        return std::make_unique<net::NetSource>(std::make_unique<net::WirePort>(net::shared_wire(), f, stop, in.route));
+        return std::make_unique<net::NetSource>(std::make_unique<net::WirePort>(net::shared_wire(), f, stop, in.route), in.stamp_check);
     }
     if (in.type == "generator" || in.type == "st2110") {
         gen::LoopbackOptions o;
@@ -579,7 +595,7 @@ std::unique_ptr<source::Source> open_source(const InputConfig& in, const std::at
             if (in.type == "generator") return from;
             net::SimOptions s;
             s.realtime = in.realtime;
-            return std::make_unique<net::NetSource>(std::make_unique<net::SimPort>(std::move(from), in.net_channels, std::move(s)));
+            return std::make_unique<net::NetSource>(std::make_unique<net::SimPort>(std::move(from), in.net_channels, std::move(s)), in.stamp_check);
         } catch (const std::exception& e) {
             throw source::SourceError(std::string("generator: ") + e.what());
         }
@@ -1432,6 +1448,7 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
             std::snprintf(b, sizeof b, "the network card's clock jumped (%lld times so far)", p.steps);
             event(t, b);
             card_steps = p.steps;
+            for (auto& lp : lanes) lp->input_utc.reset();   // arrivals stamped around then are off
         }
         // Time stamps count TAI; a grandmaster that thinks otherwise of UTC is set up wrong.
         const auto tai = p.facts.tai_minus_utc_s;
@@ -1484,6 +1501,8 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         l.ip_channels = ci < cfg.inputs.size() && cfg.inputs[ci].type == "st2110" ? cfg.inputs[ci].net_channels : 0;
         l.ip_now = read_ip(l);
         if (l.ip_now.input == st2110::InputKind::Ip) lane_event(l, 0.0, "2110 input: " + l.ip_now.text);
+        if (const auto* n = dynamic_cast<const net::NetSource*>(l.src); n && (n->stamps() == net::Stamps::Software || n->stamps() == net::Stamps::Unknown))
+            lane_event(l, 0.0, "the network card does not stamp the packets' arrival: Latency is less exact");
     }
     std::vector<const source::Source*> ip_cards;
     for (const auto& l : lanes)
@@ -1492,6 +1511,7 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
     auto check_sound = [&](Lane& l, double t) {
         const auto* n = dynamic_cast<const net::NetSource*>(l.src);
         if (!n) return;
+        for (const auto& e : n->take_events()) lane_event(l, t, e);
         auto why = n->sound_refused();
         if (why == l.sound_refused) return;
         lane_event(l, t, why.empty() ? std::string("the sound that comes is used") : "the sound that comes is not used: " + why);
@@ -1652,7 +1672,8 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
             const auto refused = n->sound_refused();
             o.add_raw("network", json::Object().add_raw("paths", paths + "]").add_raw("sound_refused", refused.empty() ? "null" : json::quote(refused)).add("sound_packets", c.packets).add("sound_lost", c.lost).add("sound_reordered", c.reordered)
                                      .add("sound_late", c.late).add("pictures", c.pictures).add("pictures_incomplete", c.incomplete)
-                                     .add("timestamp_jumps", c.jumps).str());
+                                     .add("timestamp_jumps", c.jumps)
+                                     .add("stamped_by", net::stamps_name(n->stamps())).add("stamp_moves", c.stamp_moves).add("stamps_replaced", n->stamps_replaced()).str());
         } else {
             o.add_null("network");
         }

@@ -21,6 +21,11 @@ std::int64_t tai_now_ns() { return utc::system_ns() + static_cast<std::int64_t>(
 SimPort::SimPort(std::unique_ptr<source::Source> from, int channels, SimOptions opt)
     : from_(std::move(from)), ch_(channels), opt_(std::move(opt)) {
     if (from_->format().sample_rate != kRate) throw source::SourceError("simulated ST 2110 input: only 48 kHz sound");
+    if (opt_.realtime && opt_.card_stamp && opt_.follower) card_.emplace(*opt_.follower);
+}
+
+std::int64_t SimPort::arrival(std::int64_t now_tai_ns) {
+    return card_ ? card_->arrival_tai_ns(opt_.card_stamp(now_tai_ns - utc::kTaiMinusUtcNs), now_tai_ns) : now_tai_ns;
 }
 
 bool SimPort::feed(Receiver& r) {
@@ -44,7 +49,8 @@ bool SimPort::feed(Receiver& r) {
         const std::int64_t n = pictures_++;
         Picture p;
         p.rtp = static_cast<std::uint32_t>(start_ * 15 / 8 + n * f.fps_den * transport::kRtpRate / f.fps_num);
-        p.first_tai_ns = opt_.realtime ? tai_now_ns() : start_ns + n * f.fps_den * 1000000000 / f.fps_num + opt_.delay_ns;
+        if (opt_.realtime) p.handed_tai_ns = tai_now_ns();
+        p.first_tai_ns = opt_.realtime ? arrival(p.handed_tai_ns) : start_ns + n * f.fps_den * 1000000000 / f.fps_num + opt_.delay_ns;
         p.frame = u.frame;
         if (opt_.on_picture) opt_.on_picture(n, p, r);
         else r.picture(p);
@@ -61,7 +67,8 @@ bool SimPort::feed(Receiver& r) {
             SoundPacket p;
             p.seq = static_cast<std::uint16_t>(opt_.first_seq + packets_);
             p.rtp = static_cast<std::uint32_t>(start_ + samples_);
-            p.arrival_tai_ns = opt_.realtime ? tai_now_ns() : start_ns + samples_ * 62500 / 3 + opt_.delay_ns;
+            if (opt_.realtime) p.handed_tai_ns = tai_now_ns();
+            p.arrival_tai_ns = opt_.realtime ? arrival(p.handed_tai_ns) : start_ns + samples_ * 62500 / 3 + opt_.delay_ns;
             p.samples = std::span<const double>(rest_).subspan(at, size);
             samples_ += static_cast<std::int64_t>(per);
             const long long index = packets_++;

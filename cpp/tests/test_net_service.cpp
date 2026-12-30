@@ -70,6 +70,15 @@ int main(int argc, char** argv) {
         network = std::string("\"network\":{\"ptp\":") + bad + "},";
         CHECK(refused(sim));
     }
+    for (const char* bad : {R"({"limit_us":-1})", R"({"learn":1})", R"({"window_s":0})", "7"}) {
+        network = std::string("\"network\":{\"stamp_check\":") + bad + "},";
+        CHECK(refused(sim));
+    }
+    network = R"("network":{"stamp_check":{"limit_us":40,"learn":5}},)";
+    {
+        const auto c = config(sim);
+        CHECK(c.inputs[0].stamp_check.limit_us == 40 && c.inputs[0].stamp_check.learn == 5 && c.inputs[0].stamp_check.times == 4);
+    }
     network = R"("network":{"ptp":{"device":"sim","domain":5,"lock_ns":250}},)";
     {
         const auto c = config(sim);
@@ -158,6 +167,7 @@ int main(int argc, char** argv) {
             CHECK(std::abs(row.number("latency_ms").value_or(1e9)) < 3.0 && std::abs(row.number("content_ms").value_or(1e9)) < 0.01);
             CHECK(o->number("late") == 0.0 && o->number("reopens") == 0.0 && o->find("error")->is_null());
             CHECK(s.find("network")->number("sound_lost") == 0.0);
+            CHECK(s.find("network")->find("sound_refused")->is_null() && s.find("network")->number("stamp_moves") == 0.0 && s.find("network")->string("stamped_by") == "simulated");
             CHECK(ptp || std::abs(s.find("transport")->number("offset_us").value_or(1e9)) < 12);
         }
         std::printf("net service, output: %s\n", failures ? "FAIL" : "all checks passed");

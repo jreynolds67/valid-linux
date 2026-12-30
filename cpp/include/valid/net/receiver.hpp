@@ -24,6 +24,8 @@
 // No reading is looked at here, and no sound is changed.
 #pragma once
 
+#include "valid/net/stamp_check.hpp"
+#include "valid/ptp.hpp"
 #include "valid/source.hpp"
 #include "valid/transport.hpp"
 
@@ -43,13 +45,15 @@ namespace valid::net {
 struct SoundPacket {
     std::uint16_t seq = 0;
     std::uint32_t rtp = 0;               // media clock: sample count since the PTP epoch, 32 bits
-    std::int64_t arrival_tai_ns = 0;     // only picks the wrap of rtp
+    std::int64_t arrival_tai_ns = 0;     // only picks the wrap of rtp, and is looked at by StampCheck
+    std::int64_t handed_tai_ns = 0;      // when the port had it, by the same clock; 0: not known
     std::span<const double> samples;     // interleaved
 };
 
 struct Picture {
     std::uint32_t rtp = 0;               // 90 kHz
     std::int64_t first_tai_ns = 0;       // when its first packet came in (the card's clock)
+    std::int64_t handed_tai_ns = 0;      // as SoundPacket's
     bool complete = true;                // no packet of it missing
     std::uint32_t seq = 0;               // the number of its first packet; only for Merge
     int field = -1;                      // interlaced: 0 upper, 1 lower; `frame` is then a whole picture made of it
@@ -60,6 +64,7 @@ struct Counts {
     long long packets = 0, lost = 0, reordered = 0, late = 0;   // sound packets; late: also second copies
     long long pictures = 0, incomplete = 0;
     long long jumps = 0;                 // discontinuities said here
+    long long stamp_moves = 0;           // see StampCheck
 };
 
 inline constexpr std::size_t kReorder = 8;        // packets waited for one that is not there (1 ms at 0.125 ms)
@@ -79,7 +84,7 @@ using Paths = std::array<PathState, 2>;
 
 class Receiver {
 public:
-    explicit Receiver(const profile::InputFormat& fmt);
+    explicit Receiver(const profile::InputFormat& fmt, StampCheck check = StampCheck{});
     void sound(const SoundPacket& p);
     void picture(const Picture& p);
     // A picture came broken on every path.
@@ -101,6 +106,9 @@ public:
     transport::Reading transport() const { return timer_.reading(); }
     // Of the card that the packets come in on.
     void ptp(std::optional<bool> locked, std::optional<long long> margin_ns);
+    // What takes arrival times to true TAI, from PTP; nullopt: not known well.
+    void true_time(std::optional<std::int64_t> add_ns);
+    StampCheck& stamps() { return check_; }
 
 private:
     struct Item {
@@ -131,6 +139,8 @@ private:
     Item current_;
     Counts n_;
     transport::Timer timer_;
+    StampCheck check_;
+    std::int64_t true_add_ns_ = 0;
     std::optional<bool> ptp_locked_;
     std::optional<long long> ptp_margin_ns_;
 
@@ -154,9 +164,25 @@ private:
     bool fields_ = false;
 };
 
+// Arrival times as a port hands them on, out of a card's own stamps. A stamp
+// that cannot be, because it lies ahead of now or far back, gives way to now.
+class CardStamps {
+public:
+    explicit CardStamps(const ptp::Follower& card) : card_(card) {}
+    std::int64_t arrival_tai_ns(std::int64_t stamp_tai_ns, std::int64_t now_tai_ns);
+    long long replaced() const { return replaced_; }
+
+private:
+    const ptp::Follower& card_;
+    long long replaced_ = 0;
+};
+
 class Port {
 public:
     virtual ~Port() = default;
+    // Who stamps the packets' arrival.
+    virtual Stamps stamps() const { return Stamps::Unknown; }
+    virtual long long stamps_replaced() const { return 0; }   // see CardStamps
     virtual profile::InputFormat format() const = 0;   // audio_channels: those of sound packets, until Receiver::channels()
     virtual std::string describe() const = 0;
     // Hands on what came next. Blocks until something does; false: the end.
@@ -173,7 +199,7 @@ public:
 
 class NetSource final : public source::Source {
 public:
-    explicit NetSource(std::unique_ptr<Port> port);
+    explicit NetSource(std::unique_ptr<Port> port, const StampSettings& check = {});
     profile::InputFormat format() const override;   // changes with a Unit::format
     std::string describe() const override { return port_->describe(); }
     const char* source_class() const override { return "st2110"; }
@@ -185,6 +211,9 @@ public:
     Counts counts() const;
     std::optional<Paths> paths() const;
     std::string sound_refused() const;
+    Stamps stamps() const { return port_->stamps(); }
+    long long stamps_replaced() const;
+    std::vector<std::string> take_events() const;   // of StampCheck
     source::Source* simulated() const { return port_->simulated(); }
 
 private:
@@ -192,11 +221,15 @@ private:
     Receiver rx_;
     bool ended_ = false;
     std::int64_t asked_ptp_ns_ = 0;
+    bool by_ptp_ = false;                // UTC is
+    long long card_steps_ = 0;
     mutable std::mutex m_;               // what is below
     profile::InputFormat fmt_;
     Counts counts_;
     std::optional<Paths> paths_;
     std::string sound_refused_;
+    long long stamps_replaced_ = 0;
+    mutable std::vector<std::string> events_;
     transport::Reading transport_;
 };
 

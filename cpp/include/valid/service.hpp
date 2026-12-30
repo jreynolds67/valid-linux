@@ -99,6 +99,7 @@
 #include "valid/playout/generator_output.hpp"
 #include "valid/genpanel.hpp"
 #include "valid/live.hpp"
+#include "valid/net/stamp_check.hpp"
 #include "valid/net/route.hpp"
 #include "valid/nmos/node.hpp"
 #include "valid/gen/generator.hpp"
@@ -132,6 +133,7 @@ struct InputConfig {
     // "sim-output": what the simulated output sends.
     std::string net_device = "sim";
     int net_channels = 16;
+    net::StampSettings stamp_check;      // the config's "network.stamp_check", the same for all
     std::shared_ptr<net::Route> route;   // what NMOS connects it to; null: it hears all
 };
 
