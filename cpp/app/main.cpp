@@ -21,6 +21,7 @@
 #include "valid/live.hpp"
 #include "valid/profile.hpp"
 #include "valid/net/receiver.hpp"
+#include "valid/network.hpp"
 #include "valid/service.hpp"
 #include "valid/single_instance.hpp"
 #include "valid/source.hpp"
@@ -140,9 +141,9 @@ int cmd_run(int argc, char** argv) {
     bool retry_input = false;
     for (const auto& in : cfg.inputs) retry_input = retry_input || in.type == "st2110";
     if (retry_input || cfg.output_enabled) show("booting", "Opening the card");
-    // NMOS before the output and the inputs open, so that they start with the
+    // The network before the output and the inputs open, so that they start with the
     // connections they had. Ends after them.
-    std::unique_ptr<nmos::Node> node;
+    std::unique_ptr<service::Network> network;
     const auto leave = [&](const std::string& why) {
         json::Object o;
         o.add("t", service::utc_now()).add("type", "error").add("message", why);
@@ -150,26 +151,23 @@ int cmd_run(int argc, char** argv) {
         std::fprintf(stderr, "valid run: %s\n", why.c_str());
         return service::kError;
     };
-    if (cfg.nmos_enabled) {
-        cfg.nmos.note = [&web](const std::string& text) {
+    if (cfg.network_enabled) {
+        network = std::make_unique<service::Network>(cfg, [&web](const std::string& text) {
             if (web) web->add_note(text);
             else std::fprintf(stderr, "valid run: %s\n", text.c_str());
-        };
-        node = std::make_unique<nmos::Node>(cfg.nmos);
-        try {
-            node->start();
-        } catch (const std::exception& e) {
-            return leave(std::string("nmos: ") + e.what());
-        }
-        std::fprintf(stderr, "valid run: NMOS node on port %d\n", node->port());
-        if (web) web->set_nmos({[&node] { return node->status_json(); }, [&node](const std::optional<std::string>& r) { node->set_registry(r); },
-                                [&node](const json::Value* list, const std::string& peer) { node->set_output(list, peer); }});
+        });
+        network->start();
+        if (network->port()) std::fprintf(stderr, "valid run: NMOS node on port %d\n", network->port());
+        if (web) web->set_nmos({[&n = *network] { return n.status_json(); }, [&n = *network](const std::optional<std::string>& r) { n.set_registry(r); },
+                                [&n = *network](const json::Value* list, const std::string& peer) { n.set_output(list, peer); },
+                                [&n = *network](const json::Value& list, const std::string& peer) { n.set_input(list, peer); },
+                                [&n = *network] { return n.page_json(); }, [&n = *network](const json::Value* doc) { n.set(doc); }});
     }
     // The page's server must not ask a node that is gone.
     struct Unhook {
         web::Server* web;
         ~Unhook() { if (web) web->set_nmos({}); }
-    } const unhook{node ? web.get() : nullptr};
+    } const unhook{network ? web.get() : nullptr};
     // Generator out (spec 15.3) first, so a loop through the network has signal on the wire when capture starts. Declared before
     // the inputs, so capture stops first.
     std::unique_ptr<playout::GeneratorOutput> output;

@@ -70,8 +70,10 @@ std::string local_address_towards(const std::string& base);
 
 // The interface that has this address: its name and MAC ("aa-bb-..."), empty where unknown.
 struct NetInterface {
-    std::string name, mac, ip;
+    std::string name, mac, ip, mask;
 };
 NetInterface interface_of(const std::string& ip_or_name);
+// Those with an IPv4 address, without the loopback.
+std::vector<NetInterface> interfaces();
 
 }  // namespace valid::nmos
