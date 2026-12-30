@@ -761,7 +761,6 @@
         <dt data-help="st_event">Video event</dt><dd id="method" data-help="st_event">–</dd>
         <dt data-help="st_updated">Updated</dt><dd id="updated" data-help="st_updated">No data yet.</dd>
         <dt data-help="st_stream">Stream</dt><dd id="health" data-help="st_stream">–</dd>
-        <dt data-help="st_repairs">Repaired audio packets</dt><dd id="repairs" data-help="st_repairs">–</dd>
         <dt data-help="st_filled">Missing audio filled</dt><dd id="filled" data-help="st_filled">–</dd>
       </dl>
       <h3 class="gen-sub"><span data-help="st_profile">Analyzer profile</span></h3>
@@ -1302,7 +1301,6 @@ function draw(s) {
   if (s.events) { events.length = 0; for (const e of s.events) events.push(e); drawEvents(); }
   drawOverlay(s);
   $("health").textContent = s.discontinuities != null ? `${(s.stream_t || 0).toFixed(1)} s, ${s.discontinuities} discontinuities` : "–";
-  $("repairs").textContent = s.audio_repairs != null ? s.audio_repairs.toLocaleString("en-US") : "–";
   $("filled").textContent = s.audio_filled != null ? s.audio_filled.toLocaleString("en-US") : "–";
 }
 
@@ -3287,8 +3285,6 @@ const TIPS = {
   st_updated: ["Updated", `When this page last heard from the analyzer. It should say “just now”. If it falls more than 5 s behind, a red banner warns that the readings are old. Check that the analyzer is running and that this browser can reach it.`],
   st_stream: ["Stream", `How long the input has been running and how many breaks (discontinuities) it has had. The time should keep counting while the number of breaks stays the same, because each break clears the readings.
     Signal loss, a format change, an overloaded computer or Restart measurement all add one.`],
-  st_repairs: ["Repaired audio packets", `How many audio packets the capture card got wrong and the analyzer repaired since it started. The DeckLink IP card repeats a 0.125 ms piece of old audio two to three times a second on network sources, so a steadily rising number is normal there.
-    Only the audio used for measuring is repaired. The meters and Listen carry the audio as the card delivers it.`],
   st_filled: ["Missing audio filled", `How many times the capture card left out the audio of one or two pictures and the analyzer put silence in its place, since it started. The reading stays locked and skips the cycle it touches. A few an hour is normal on the DeckLink IP card.
     A longer piece of missing audio, or more than three in a minute, counts as a break and clears the readings.`],
   st_profile: ["Analyzer profile", `The description of the test signal the analyzer expects, chosen to match the input format. A Glass phone uses none. UNVERIFIED means it was worked out from another format and has not been checked on a real recording yet.`],

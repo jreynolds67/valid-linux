@@ -101,7 +101,6 @@ int main(int argc, char** argv) {
         CHECK(locked == (n == 2 ? 8 : 16));
         CHECK(std::abs(lo - want) < 0.005 && std::abs(hi - want) < 0.005);
         CHECK(net->number("sound_packets").value_or(0) > 300000 && net->number("sound_lost") == 0.0 && net->number("timestamp_jumps") == 0.0);
-        CHECK(s.find("audio_repairs")->is_null());
         CHECK(tr->string("state") == "MEASURING" && std::abs(tr->number("offset_us").value_or(1e9)) < 12);
         CHECK(!s.find("checking")->as_bool());
         // Pictures are taken for what they are: no frame is taken off, as for the DeckLink.

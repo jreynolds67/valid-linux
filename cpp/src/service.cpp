@@ -10,7 +10,6 @@
 #include "valid/glass.hpp"
 #include "valid/qrmon.hpp"
 #include "valid/meter.hpp"
-#include "valid/repeat_repair.hpp"
 #include "valid/route_file.hpp"
 
 #include "valid/gen/loopback.hpp"
@@ -616,7 +615,6 @@ bool is_live(const std::string& source_class) { return is_card(source_class) || 
 struct Measured {
     std::optional<ingest::OwnedUnit> unit;
     std::string error;                // measuring it failed; the reader was restarted
-    bool first_repair = false;        // the first repaired packet of a card's audio
     std::vector<live::Event> events;
     std::vector<live::Measurement> readings;
     std::shared_ptr<const live::Snapshot> snapshot;   // when it may have changed
@@ -656,9 +654,9 @@ constexpr double kSnapshotIntervalS = 0.1;
 // readers, QR sources, UTC timeline and watchdog.
 //
 // With two inputs each is measured on a thread of its own (start_reader), so
-// that neither ever waits for the other. The reader (`an`) and the audio
-// repair (`repeats`) are then that thread's alone: the service thread sends
-// commands (on_reader) and reads what comes back (take_measured, snapshot).
+// that neither ever waits for the other. The reader (`an`) is then that thread's
+// alone: the service thread sends commands (on_reader) and reads what comes
+// back (take_measured, snapshot).
 // Everything else is the service thread's. With one input the service thread
 // does both, one unit at a time.
 struct Lane : Reading {
@@ -670,7 +668,6 @@ struct Lane : Reading {
     std::function<std::pair<std::shared_ptr<const Reading>, std::unique_ptr<live::AutoReader>>(const profile::InputFormat&)> read_as;
     std::optional<int> coherence_ref; // the operator's, for the next reader too
     raster::Check raster;
-    bool repairs = false;             // a card's 48 kHz sound
     std::unique_ptr<live::AutoReader> an;
     std::string other_raster;         // the picture is in this format, not in fmt; empty: it fits
     utc::Timeline input_utc;          // stream time on this machine's clock, see utc_of()
@@ -687,7 +684,6 @@ struct Lane : Reading {
     // clock: a file read faster than real time does not flood the browser).
     meter::Meter meters;
     std::chrono::steady_clock::time_point next_meter;
-    repair::RepeatRepair repeats;     // a card's repeated audio packets, measurement audio only
     st2110::Status ip_now;
     std::string ip_why;
     int ip_channels = 0;
@@ -787,7 +783,6 @@ struct Lane : Reading {
 
     // --- on the thread that measures ---
 
-    void flush_audio() { repeats.flush(audio_to_reader()); }
     // Shows the unit to the reader and collects what it says.
     Measured measure(ingest::OwnedUnit&& owned) {
         Measured out;
@@ -805,20 +800,11 @@ struct Lane : Reading {
                         if (!other_seen.empty()) an->restart("the picture is " + other_seen + ", not the input's format", u.t_s);
                     }
                     break;
-                case source::Unit::Kind::Audio: {
+                case source::Unit::Kind::Audio:
                     if (u.missing) an->sound_missing(u.t_s, u.t_s + double(u.missing) / 48000);   // cards only
-                    if (!repairs) {
-                        an->push_audio(u.audio, u.channels, u.t_s);
-                        break;
-                    }
-                    const bool none = repeats.repaired() == 0;
-                    repeats.push(u.audio, u.channels, u.t_s, 48000, audio_to_reader());
-                    out.first_repair = none && repeats.repaired() > 0;
-                    repaired = repeats.repaired();
+                    an->push_audio(u.audio, u.channels, u.t_s);
                     break;
-                }
                 case source::Unit::Kind::Discontinuity:
-                    flush_audio();
                     an->discontinuity(u.text, u.t_s);
                     if (u.clock_restarted || u.format) {
                         raster.reset();
@@ -901,12 +887,7 @@ struct Lane : Reading {
         return reader.joinable() ? latest : std::make_shared<const live::Snapshot>(an->snapshot());
     }
 
-    std::atomic<long long> repaired{0};   // audio packets, repeats.repaired()
-
 private:
-    repair::RepeatRepair::Sink audio_to_reader() {
-        return [this](std::span<const double> a, int channels, double t_s) { an->push_audio(a, channels, t_s); };
-    }
     void read() {
         double snapshot_t = -1e300;
         for (bool end = false; !end;) {
@@ -1280,7 +1261,6 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         say_uncal(l, 0.0);
         l.an = make_reader(l, l);
         l.forget_move();
-        l.repairs = is_card(l.src_class) && l.fmt.sample_rate == 48000;
         l.read_as = [&l, choose, make_reader](const profile::InputFormat& fmt) {
             std::string why;   // the reader says the same: PROFILE_MISMATCH
             auto r = std::make_shared<const Reading>(choose(l, fmt, why));
@@ -1890,8 +1870,6 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
             .add_raw("qr", l.qr->json(t, utc_of(l, t), ours))
             .add_raw("video_timing", video_timing(ours, l))
             .add_raw("channels", chans);
-        if (is_card(l.src_class)) o.add("audio_repairs", l.repaired.load());
-        else o.add_null("audio_repairs");
         if (is_live(l.src_class)) o.add("audio_filled", l.sound_filled);
         else o.add_null("audio_filled");
         if (const auto* n = dynamic_cast<const net::NetSource*>(l.src)) {
@@ -2146,9 +2124,6 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
                     if (l.use_glass) glass_model_from_qr(l, u.t_s);
                     break;
                 case source::Unit::Kind::Audio:
-                    if (done.first_repair) {
-                        lane_event(l, u.t_s, "the card repeated an audio packet from 64 ms earlier; such packets are repaired for the measurement and counted");
-                    }
                     if (u.missing) {
                         ++l.sound_filled;
                         char b[128];
@@ -2232,7 +2207,6 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
             l->capture = std::make_unique<ingest::Ingest>(*l->src, buffer, [web, l, rate = l->fmt.sample_rate](const source::Unit& u) {
                 if (!web) return;
                 if (u.kind == source::Unit::Kind::Audio) {
-                    // The sound as it came in, before any repair.
                     web->offer_audio(u.audio, u.channels, rate, l->index);
                     l->meters.push(u.audio, u.channels);
                     const auto now = std::chrono::steady_clock::now();
@@ -2305,7 +2279,6 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
                     l.stalled = true;
                     l.forget_source(l.stream_t);
                     l.on_reader([&l, t = l.stream_t] {
-                        l.flush_audio();
                         l.an->discontinuity("no input for " + std::to_string(static_cast<int>(kInputStallS)) + " s", t);
                     });
                     if (!multi) {
@@ -2336,7 +2309,6 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         if (web) web->set_controls({});  // nothing left to operate
         for (auto& lp : lanes) {
             if (!stop.load()) {
-                lp->flush_audio();
                 lp->an->flush();
             }
             Measured said;

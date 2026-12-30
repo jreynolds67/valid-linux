@@ -70,7 +70,6 @@ add_library(valid_core
   src/png.cpp
   src/meter.cpp
   src/raster_check.cpp
-  src/repeat_repair.cpp
   src/blits.cpp
   src/glass.cpp
   src/auto_reader.cpp
@@ -438,9 +437,6 @@ add_test(NAME flash COMMAND test_flash)
 add_executable(test_meter tests/test_meter.cpp)
 target_link_libraries(test_meter PRIVATE valid_core)
 add_test(NAME meter COMMAND test_meter)
-add_executable(test_repeat_repair tests/test_repeat_repair.cpp)
-target_link_libraries(test_repeat_repair PRIVATE valid_core)
-add_test(NAME repeat_repair COMMAND test_repeat_repair)
 
 add_executable(test_tone_frequency tests/test_tone_frequency.cpp)
 target_link_libraries(test_tone_frequency PRIVATE valid_core)
