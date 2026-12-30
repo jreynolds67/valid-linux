@@ -3,6 +3,7 @@
 
 #include "valid/decklink/capture.hpp"
 #include "valid/decklink/mock.hpp"
+#include "valid/net/sim_output.hpp"
 #include "valid/net/sim_port.hpp"
 #include "valid/blits.hpp"
 #include "valid/auto_reader.hpp"
@@ -223,11 +224,11 @@ Config load_config(const std::string& path) {
             x.generator_max_frames = static_cast<long long>(mf);
         } else if (x.type == "st2110") {
             x.net_device = in->string("device").value_or("");
-            if (x.net_device != "sim")
-                throw std::runtime_error(path + ": " + where + ".device must be \"sim\": a real network card is not supported yet");
+            if (x.net_device != "sim" && x.net_device != "sim-output")
+                throw std::runtime_error(path + ": " + where + ".device must be \"sim\" or \"sim-output\": a real network card is not supported yet");
             x.net_channels = static_cast<int>(in->number("channels").value_or(16));
             if (x.net_channels < 1 || x.net_channels > 64) throw std::runtime_error(path + ": " + where + ".channels must be 1-64");
-            x.generator = parse_generator(*in, base, path + ": " + where);
+            if (x.net_device == "sim") x.generator = parse_generator(*in, base, path + ": " + where);   // else the output's, below
             if (x.generator.format.interlaced)
                 throw std::runtime_error(path + ": " + where + ".format: the simulated ST 2110 input sends progressive formats only");
             x.realtime = get_bool(*in, "realtime", true, path);
@@ -304,8 +305,11 @@ Config load_config(const std::string& path) {
         if (!o->is_object()) throw std::runtime_error(path + ": \"output\" must be an object");
         c.output_enabled = get_bool(*o, "enabled", true, path);
         const std::string type = o->string("type").value_or("decklink");
-        if (type != "decklink") throw std::runtime_error(path + ": output.type must be \"decklink\"");
-        c.output_device = o->string("device").value_or("0");
+        if (type != "decklink" && type != "st2110") throw std::runtime_error(path + ": output.type must be \"decklink\" or \"st2110\"");
+        c.output_type = type;
+        c.output_device = o->string("device").value_or(type == "decklink" ? "0" : "");
+        if (type == "st2110" && c.output_device != "sim")
+            throw std::runtime_error(path + ": output.device must be \"sim\": a real network card is not supported yet");
         c.output_preroll_frames = static_cast<int>(o->number("preroll_frames").value_or(60));
         if (c.output_preroll_frames < 2 || c.output_preroll_frames > 600)
             throw std::runtime_error(path + ": output.preroll_frames must be 2-600");
@@ -315,9 +319,18 @@ Config load_config(const std::string& path) {
         else if (send == "timed") c.output_send = decklink::SendMode::Timed;
         else throw std::runtime_error(path + ": output.send must be \"auto\", \"scheduled\" or \"timed\"");
         c.output_generator = parse_generator(*o, base, path + ": output");
+        if (type == "st2110" && c.output_generator.format.interlaced)
+            throw std::runtime_error(path + ": output.format: the simulated ST 2110 output sends progressive formats only");
         if (c.output_enabled && c.inputs.front().type == "generator")
             throw std::runtime_error(path + ": \"output\" and the in-app loopback input are exclusive "
-                                     "(use input.type \"decklink\" with device \"mock\" to loop the output back)");
+                                     "(use input.type \"st2110\" with device \"sim-output\" to loop the output back)");
+    }
+
+    for (auto& in : c.inputs) {
+        if (in.type != "st2110" || in.net_device != "sim-output") continue;
+        if (!c.output_enabled || c.output_type != "st2110")
+            throw std::runtime_error(path + ": an input on device \"sim-output\" needs an \"output\" of type \"st2110\"");
+        in.generator = c.output_generator;   // its format
     }
 
     {
@@ -507,6 +520,16 @@ std::unique_ptr<source::Source> open_source(const InputConfig& in, const std::at
         o.stop = stop;
         return std::make_unique<source::FileSource>(std::move(o));
     }
+    if (in.type == "st2110" && in.net_device == "sim-output") {
+        profile::InputFormat f;
+        const auto& v = in.generator.format;
+        f.width = v.width;
+        f.height = v.height;
+        f.fps_num = v.fps_num;
+        f.fps_den = v.fps_den;
+        f.audio_channels = in.net_channels;
+        return std::make_unique<net::NetSource>(std::make_unique<net::WirePort>(net::shared_wire(), f, stop));
+    }
     if (in.type == "generator" || in.type == "st2110") {
         gen::LoopbackOptions o;
         o.realtime = in.realtime;
@@ -567,7 +590,7 @@ std::unique_ptr<source::Source> open_source(const Config& cfg, const std::atomic
     return open_source(cfg.inputs.front(), stop);
 }
 
-std::unique_ptr<decklink::GeneratorOutput> open_output(const Config& cfg) {
+std::unique_ptr<playout::GeneratorOutput> open_output(const Config& cfg) {
     timecode::set_process_jam(cfg.timecode_jam_min);
     if (!cfg.output_enabled) return nullptr;
     decklink::PlayoutOptions o;
@@ -577,6 +600,12 @@ std::unique_ptr<decklink::GeneratorOutput> open_output(const Config& cfg) {
     o.utc_now = [] { return utc::process_clock().now_ns(); };
     o.utc_quality = [] { return utc::quality(utc::process_clock().status()); };
     try {
+        if (cfg.output_type == "st2110") {
+            o.name = "simulated ST 2110 output";
+            o.live_name = "network output";
+            o.open = [] { return std::make_unique<net::SimOutput>(net::shared_wire()); };
+            return std::make_unique<playout::GeneratorOutput>(cfg.output_generator, o);
+        }
         return std::make_unique<decklink::GeneratorOutput>(cfg.output_generator, o);
     } catch (const std::exception& e) {
         throw std::runtime_error(std::string("output: ") + e.what());
@@ -930,12 +959,12 @@ private:
 }  // namespace
 
 Summary run(const Config& cfg, source::Source& src, const std::vector<std::ostream*>& out,
-            const std::atomic<bool>& stop, web::Server* web, const decklink::GeneratorOutput* output) {
+            const std::atomic<bool>& stop, web::Server* web, const playout::GeneratorOutput* output) {
     return run(cfg, std::vector<source::Source*>{&src}, out, stop, web, output);
 }
 
 Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const std::vector<std::ostream*>& out,
-            const std::atomic<bool>& stop, web::Server* web, const decklink::GeneratorOutput* output) {
+            const std::atomic<bool>& stop, web::Server* web, const playout::GeneratorOutput* output) {
     Summary sum;
     if (srcs.empty()) throw std::invalid_argument("service::run: no input");
     const bool multi = srcs.size() > 1;
@@ -1643,7 +1672,7 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
 
     // Generator out health (spec 15.3: an underrun is a fault), polled on
     // the wall clock.
-    decklink::GeneratorOutput::Stats out_seen;
+    playout::GeneratorOutput::Stats out_seen;
     auto next_out_check = std::chrono::steady_clock::now(), next_slow_log = next_out_check;
     long long slow_logged = 0;
     auto check_output = [&] {

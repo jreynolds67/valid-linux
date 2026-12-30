@@ -29,6 +29,8 @@
 // one (test_timed_send).
 #pragma once
 
+#include "valid/playout/output.hpp"
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -52,35 +54,7 @@ struct SendTiming {
 // nullopt: not measured, leave the format on scheduled playback.
 std::optional<SendTiming> send_timing(const std::string& mode_name);
 
-// Counts since the output started.
-struct SendStats {
-    bool timed = false;            // false: scheduled playback, the rest is 0
-    double at_ms = 0;              // the chosen moment
-    long long sent = 0;
-    long long missed_slots = 0;    // the sender woke too late
-    long long starved = 0;         // no picture was ready for its slot
-    long long restarts = 0;        // sound and picture started again together
-    std::string restart_reason;    // the last one's
-    long long slow_copies = 0;     // the card took over kSlowCopyMs
-    double worst_copy_ms = 0;
-    double worst_late_ms = 0;      // furthest past the chosen moment, of those sent
-    void add(const SendStats& o) {   // the counts of an output before this one
-        sent += o.sent;
-        missed_slots += o.missed_slots;
-        starved += o.starved;
-        restarts += o.restarts;
-        if (restart_reason.empty()) restart_reason = o.restart_reason;
-        slow_copies += o.slow_copies;
-        worst_copy_ms = std::max(worst_copy_ms, o.worst_copy_ms);
-        worst_late_ms = std::max(worst_late_ms, o.worst_late_ms);
-    }
-    // The first picture may have left a frame before its time, and all after
-    // it with it: its copy ended before the card had taken up the frame
-    // ahead. Only where pictures leave at the second boundary (SendTiming).
-    bool early_start = false;
-    double first_copy_ms = 0;
-    double start_us = 0;           // the frame boundary of the first picture, on the card's clock
-};
+using playout::SendStats;
 
 // A ring with one writer thread and one reader thread.
 template <class T>

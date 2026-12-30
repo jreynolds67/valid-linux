@@ -5,7 +5,7 @@
 // sound, and no sound is delivered until the old, displaced one has ended.
 // The card is a script here: frames from one thread, as fast as they are read.
 #include "valid/decklink/capture.hpp"
-#include "valid/decklink/v210.hpp"
+#include "valid/playout/v210.hpp"
 
 #include <algorithm>
 #include <atomic>

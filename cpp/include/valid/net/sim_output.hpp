@@ -1,0 +1,133 @@
+// A simulated ST 2110 sender for the generator's output, and what hears it.
+//
+// SimOutput sends what playout::GeneratorOutput hands it as a sender locked to
+// PTP would: picture k and sample S(k) on one PTP grid, sound in 0.125 ms
+// packets. SimWire carries it to any number of WirePorts, each an input
+// (NetSource) of its own. No card's faults are copied.
+#pragma once
+
+#include "valid/net/receiver.hpp"
+#include "valid/playout/output.hpp"
+
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace valid::net {
+
+// The next moment (as a count of 48 kHz samples since the PTP epoch) after
+// now_tai_ns at which a sample, a picture of this rate and a whole 90 kHz tick
+// fall together on the PTP grid: six a second.
+std::int64_t next_grid_start(std::int64_t now_tai_ns, int fps_den);
+
+class SimWire {
+public:
+    struct Item {
+        bool picture = false;
+        std::uint16_t seq = 0;                      // sound only
+        std::uint32_t rtp = 0;
+        std::int64_t arrival_tai_ns = 0;
+        int width = 0, height = 0, channels = 0;
+        std::shared_ptr<const std::vector<std::uint8_t>> v210;
+        std::vector<double> samples;                // interleaved
+    };
+    // One listener's queue. What it does not take in time is lost for it, as
+    // on a network, unless the sender waits (SimSendOptions::realtime off).
+    class Tap;
+    std::shared_ptr<Tap> listen();
+    void send(Item item, bool wait, const std::atomic<bool>& quit);
+    // The timecodes sent, with their picture's number: the last ones.
+    void timecode(std::int64_t k, const timecode::Timecode& tc);
+    std::vector<std::pair<std::int64_t, timecode::Timecode>> timecodes() const;
+
+private:
+    mutable std::mutex m_;
+    std::vector<std::weak_ptr<Tap>> taps_;
+    std::deque<std::pair<std::int64_t, timecode::Timecode>> timecodes_;
+};
+
+// The one that the program's output sends on and its inputs listen to.
+std::shared_ptr<SimWire> shared_wire();
+
+struct SimSendOptions {
+    // Pictures leave at their moment on this machine's clock, taken for PTP.
+    // Otherwise as soon as they are there and every listener has room, from
+    // the moment start_tai_s on (see SimOptions).
+    bool realtime = true;
+    std::int64_t start_tai_s = 1001LL * 1790000;
+};
+
+class SimOutput final : public playout::Output {
+public:
+    explicit SimOutput(std::shared_ptr<SimWire> wire, SimSendOptions opt = {});
+    ~SimOutput() override;
+    void enable(const playout::Mode& mode, int audio_channels) override;
+    // Both throw OutputError once the sender has run out of sound: the output
+    // is then to be started anew, picture and sound together.
+    void schedule_frame(const std::uint8_t* v210, long row_bytes, std::int64_t k, const timecode::Timecode* tc) override;
+    void schedule_audio(const std::int32_t* samples, long frames, std::int64_t first_sample) override;
+    bool send_timecode(bool on) override;
+    void start(std::int64_t first_frame) override;
+    void stop() override;
+    std::uint32_t buffered_frames() override;
+    int min_preroll() const override { return 2; }   // a picture is done when the next one leaves
+    std::optional<double> stream_time_s() override;
+    void on_completion(playout::CompletionFn cb) override;
+
+private:
+    struct Ready {
+        std::int64_t k = 0;
+        std::shared_ptr<const std::vector<std::uint8_t>> v210;
+        std::optional<timecode::Timecode> tc;
+    };
+    void run();
+    std::int64_t samples_before(std::int64_t k) const { return k * 48000 * mode_.fps_den / mode_.fps_num; }
+
+    std::shared_ptr<SimWire> wire_;
+    SimSendOptions opt_;
+    playout::Mode mode_;
+    int ch_ = 0;
+
+    std::mutex m_;
+    std::condition_variable cv_;
+    std::atomic<bool> quit_{false};
+    std::string failed_;
+    std::deque<Ready> frames_;
+    std::vector<std::int32_t> sound_;    // from sample sound_at_
+    std::int64_t sound_at_ = 0;
+    std::int64_t first_ = 0;
+    std::int64_t start_ = -1;            // of stream time 0, samples since the PTP epoch; -1: not started
+    bool timecode_on_ = false;
+    std::mutex done_m_;                  // held while completion_ runs
+    playout::CompletionFn completion_;
+    std::thread thread_;
+};
+
+// An input that hears a SimWire.
+class WirePort final : public Port {
+public:
+    // `fmt`: what is sent; its audio_channels are the channels taken.
+    WirePort(std::shared_ptr<SimWire> wire, profile::InputFormat fmt, const std::atomic<bool>* stop = nullptr);
+    profile::InputFormat format() const override { return fmt_; }
+    std::string describe() const override { return "simulated ST 2110 input from the generator output"; }
+    bool feed(Receiver& r) override;
+    std::string end_reason() const override { return "stopped"; }
+    void want_color(bool on) override { color_ = on; }
+
+private:
+    std::shared_ptr<SimWire::Tap> tap_;
+    profile::InputFormat fmt_;
+    const std::atomic<bool>* stop_;
+    bool color_ = false;
+    std::vector<std::uint8_t> luma_, cb_, cr_;
+    std::vector<double> samples_;
+};
+
+}  // namespace valid::net

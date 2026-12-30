@@ -1,10 +1,10 @@
-#include "valid/decklink/v210.hpp"
+#include "valid/playout/v210.hpp"
 #include "valid/video.hpp"
 
 #include <algorithm>
 #include <cstring>
 
-namespace valid::decklink {
+namespace valid::playout {
 
 namespace {
 
@@ -133,4 +133,4 @@ gen::Frame unpack(const std::uint8_t* v210, long row_bytes, int width, int heigh
     return f;
 }
 
-}  // namespace valid::decklink
+}  // namespace valid::playout

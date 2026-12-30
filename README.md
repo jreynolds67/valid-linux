@@ -208,6 +208,14 @@ The rest, with their defaults:
 | `mock_delay_frames`, `mock_audio_delay_ms` | 0 | Second input on device `"mock"` only: its picture and sound this late. |
 | `mock_st2110` | false | Device `"mock"` only: it acts as an ST 2110 card. `true`, or an object with `ptp_locked`, `margin_ns`, `grandmaster`, `channel_order`, `ptime_ms` and `audio_sdp_files`. |
 
+### Simulated ST 2110 network (spec §5.2)
+
+`config/valid.st2110-sim.example.json` reads a simulated sender with a
+generator of its own. `config/valid.st2110-loop.example.json` sends VALID's
+own output on the simulated network (`"output": {"type": "st2110", "device": "sim"}`)
+and reads it back (`"input": {"type": "st2110", "device": "sim-output"}`).
+A real network card comes later.
+
 ### DeckLink input and generator output (spec §5.2, §15.3)
 
 `"input": {"type": "decklink", "device": "0", "mode": "1080p59.94", "channels": 16}`

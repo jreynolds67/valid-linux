@@ -113,8 +113,9 @@ struct InputConfig {
     // stay with the source; the analyzer never sees them.
     gen::GeneratorConfig generator;
     long long generator_max_frames = 0;  // 0: until stopped
-    // type "st2110": a plain network card (valid/net). Only device "sim" so
-    // far: a simulated input, sent by a generator with the settings above.
+    // type "st2110": a plain network card (valid/net). So far simulated only.
+    // Device "sim": sent by a generator of its own, with the settings above;
+    // "sim-output": what the simulated output sends (output_type "st2110").
     std::string net_device = "sim";
     int net_channels = 16;
     // type "decklink": live capture (spec 5.2).
@@ -152,8 +153,10 @@ struct Config {
     // picture timing against it.
     std::vector<InputConfig> inputs;
 
-    // Top-level "output": the generator played out of a DeckLink (15.3).
+    // Top-level "output": the generator played out of a DeckLink (15.3), or
+    // sent on a simulated network (type "st2110", device "sim").
     bool output_enabled = false;
+    std::string output_type = "decklink";
     std::string output_device = "0";
     int output_preroll_frames = 60;
     decklink::SendMode output_send = decklink::SendMode::Auto;
@@ -206,7 +209,7 @@ std::unique_ptr<source::Source> open_source(const InputConfig& in, const std::at
 std::unique_ptr<source::Source> open_source(const Config& cfg, const std::atomic<bool>* stop);
 // The configured generator output, started; nullptr if none. Throws
 // std::runtime_error naming the device or setting the card refused.
-std::unique_ptr<decklink::GeneratorOutput> open_output(const Config& cfg);
+std::unique_ptr<playout::GeneratorOutput> open_output(const Config& cfg);
 
 enum ExitCode { kOk = 0, kError = 1, kUsage = 2, kRefused = 3 };
 
@@ -226,10 +229,10 @@ struct Summary {
 // and its events say which input; the run ends when every input has ended.
 Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const std::vector<std::ostream*>& out,
             const std::atomic<bool>& stop, web::Server* web = nullptr,
-            const decklink::GeneratorOutput* output = nullptr);
+            const playout::GeneratorOutput* output = nullptr);
 Summary run(const Config& cfg, source::Source& src, const std::vector<std::ostream*>& out,
             const std::atomic<bool>& stop, web::Server* web = nullptr,
-            const decklink::GeneratorOutput* output = nullptr);
+            const playout::GeneratorOutput* output = nullptr);
 
 // "2026-12-06T14:22:01.123Z"
 std::string utc_now();

@@ -20,7 +20,7 @@
 #include "valid/ingest.hpp"
 #include "valid/decklink/mock.hpp"
 #include "valid/decklink/playout.hpp"
-#include "valid/decklink/v210.hpp"
+#include "valid/playout/v210.hpp"
 #include "valid/gen/loopback.hpp"
 #include "valid/live.hpp"
 #include "valid/profile.hpp"
@@ -113,11 +113,11 @@ static void test_v210() {
         for (auto& v : f.cr) v = uint16_t(4 + rng() % 1016);
         const long rb = decklink::v210_row_bytes(w);
         std::vector<uint8_t> buf(size_t(rb) * h);
-        decklink::pack_rows(f, 0, h, buf.data(), rb);
-        const gen::Frame g = decklink::unpack(buf.data(), rb, w, h);
+        playout::pack_rows(f, 0, h, buf.data(), rb);
+        const gen::Frame g = playout::unpack(buf.data(), rb, w, h);
         CHECK(g.y == f.y && g.cb == f.cb && g.cr == f.cr);
         std::vector<uint8_t> luma(size_t(w) * h);
-        decklink::unpack_luma8(buf.data(), rb, w, h, luma.data());
+        playout::unpack_luma8(buf.data(), rb, w, h, luma.data());
         bool ok = true;
         for (size_t i = 0; i < luma.size(); ++i) {
             const long want = std::clamp<long>(std::lround((double(f.y[i]) - 64.0) * 255.0 / 876.0), 0, 255);
@@ -138,7 +138,7 @@ static void test_program(const std::string& fmt, int step) {
     std::vector<uint8_t> want(size_t(rb) * H), got;
     int bad = 0;
     for (int k = 0; k < cfg.format.frames_per_cycle + cfg.lead_in_frames; k += step) {
-        decklink::pack_rows(g.video_frame(k), 0, H, want.data(), rb);
+        playout::pack_rows(g.video_frame(k), 0, H, want.data(), rb);
         decklink::GeneratorOutput::frame_bytes(*p, k, got);
         if (got != want) ++bad;
     }
