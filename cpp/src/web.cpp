@@ -1404,20 +1404,21 @@ void Server::handle_clock(Client& c, const std::string& method, const std::strin
     c.out = json_response(200, "OK", reply());
 }
 
-void Server::set_nmos(std::function<std::string()> status, std::function<void(const std::optional<std::string>&)> set_registry) {
+void Server::set_nmos(Nmos n) {
     std::lock_guard<std::mutex> lk(nmos_m_);
-    nmos_status_ = std::move(status);
-    nmos_set_ = std::move(set_registry);
+    nmos_ = std::move(n);
 }
 
 // The NMOS registry's state and what is connected; PUT {"registry"} uses
-// another registry ("": none), DELETE goes back to the config's.
+// another registry ("": none), DELETE goes back to the config's. PUT {"output"}
+// sends the output's streams elsewhere (Node::set_output), null to where the
+// config says.
 void Server::handle_nmos(Client& c, const std::string& method, const std::string& body, const std::string& content_type,
                          const std::string& origin, const std::string& host, const std::string& auth) {
     std::lock_guard<std::mutex> lk(nmos_m_);
     const auto reply = [&] {
         return json::Object().add_raw("access", generator_access_json(auth, c.loopback && loopback_host(host)))
-            .add_raw("nmos", nmos_status_ ? nmos_status_() : R"({"enabled":false})").str();
+            .add_raw("nmos", nmos_.status ? nmos_.status() : R"({"enabled":false})").str();
     };
     if (method == "GET" || method == "HEAD") {
         c.out = json_response(200, "OK", reply());
@@ -1429,13 +1430,19 @@ void Server::handle_nmos(Client& c, const std::string& method, const std::string
     }
     if (!authorize_generator(c, method == "DELETE" ? std::string("application/json") : content_type, origin, host, auth)) return;
     try {
-        if (!nmos_set_) throw std::invalid_argument("NMOS is not turned on in the config file");
+        if (!nmos_.status) throw std::invalid_argument("NMOS is not turned on in the config file");
         std::optional<std::string> to;
         if (method == "PUT") {
-            to = json::parse(body).string("registry");
+            const auto v = json::parse(body);
+            if (const auto* out = v.find("output")) {
+                nmos_.set_output(out->is_null() ? nullptr : out, c.peer);
+                c.out = json_response(200, "OK", reply());
+                return;
+            }
+            to = v.string("registry");
             if (!to) throw std::invalid_argument("\"registry\" must be a string");
         }
-        nmos_set_(to);
+        nmos_.set_registry(to);
         add_note("NMOS registry: " + (!to ? "the config's" : to->empty() ? "none" : *to) + " (" + c.peer + ")");
     } catch (const std::exception& e) {
         c.out = json_response(400, "Bad Request", error_json(e.what()));

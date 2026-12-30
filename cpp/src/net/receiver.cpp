@@ -159,9 +159,10 @@ void Receiver::drain(bool all) {
     while (!held_.empty()) {
         const auto it = held_.begin();
         if (it->first > next_seq_) {
-            if (held_.size() <= kReorder && !all) return;
-            const std::int64_t lost = it->first - next_seq_;
             const std::int64_t n = static_cast<std::int64_t>(it->second.samples.size()) / ch_;
+            const auto wait = std::max(kReorder, two_paths_ ? static_cast<std::size_t>(kReorderTwoPathsS * static_cast<double>(rate_) / static_cast<double>(n)) : 0);
+            if (held_.size() <= wait && !all) return;
+            const std::int64_t lost = it->first - next_seq_;
             const std::int64_t gap = lost * n;
             n_.lost += lost;
             next_seq_ = it->first;
@@ -335,7 +336,13 @@ source::Unit NetSource::next() {
         std::lock_guard<std::mutex> lk(m_);
         counts_ = rx_.counts();
         transport_ = rx_.transport();
+        paths_ = port_->paths();
     }
+}
+
+std::optional<Paths> NetSource::paths() const {
+    std::lock_guard<std::mutex> lk(m_);
+    return paths_;
 }
 
 transport::Reading NetSource::transport() const {

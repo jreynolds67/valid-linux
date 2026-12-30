@@ -381,6 +381,7 @@ std::vector<FlowInfo> parse_sdp(std::string_view sdp) {
         }
     }
 
+    for (auto& f : flows) f.paths = {{f.address, f.source, f.port}};
     // ST 2022-7: fold each DUP pair into its first member.
     for (const auto& g : dup_groups) {
         std::vector<std::size_t> idx;
@@ -389,6 +390,7 @@ std::vector<FlowInfo> parse_sdp(std::string_view sdp) {
                 if (!mids[i].empty() && mids[i] == m) idx.push_back(i);
         if (idx.size() < 2) continue;
         flows[idx[0]].redundant = true;
+        for (std::size_t j = 1; j < idx.size(); ++j) flows[idx[0]].paths.push_back({flows[idx[j]].address, flows[idx[j]].source, flows[idx[j]].port});
         for (std::size_t j = idx.size(); j-- > 1;) {
             flows[idx[j]].type = FlowType::Unknown;
             flows[idx[j]].media = "dup";

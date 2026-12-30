@@ -170,7 +170,31 @@ void load_nmos(Config& c, const json::Value& n, const fs::path& base, const std:
         o.label = n.string("label").value_or(o.label);
         o.host = n.string("host").value_or(o.host);
         o.address = n.string("address").value_or("");
-        o.interface = n.string("interface").value_or("");
+        // One value, or a list of them.
+        const auto each = [&](const char* key, const auto& f) {
+            const auto* v = n.find(key);
+            if (!v || v->is_null()) return;
+            if (v->is_array()) for (const auto& x : v->as_array()) f(x);
+            else f(*v);
+        };
+        o.paths.clear();
+        each("interface", [&](const json::Value& v) {
+            nmos::PathConfig p;
+            if (v.is_string()) p.interface = v.as_string();
+            else if (v.is_object()) {
+                p.interface = v.string("name").value_or("");
+                p.ip = v.string("ip").value_or("");
+                p.mac = v.string("mac").value_or("");
+            }
+            if (p.interface.empty() && p.ip.empty()) throw std::runtime_error("interface must be a name, an address, or an object with \"name\" and \"ip\"");
+            o.paths.push_back(std::move(p));
+        });
+        if (o.paths.empty()) o.paths.emplace_back();
+        if (o.paths.size() > net::kPaths) throw std::runtime_error("interface can be two at most, red and blue");
+        each("system", [&](const json::Value& v) {
+            if (!v.is_string()) throw std::runtime_error("system must be an address or a list of addresses");
+            if (!v.as_string().empty()) o.systems.push_back(nmos::base_url(v.as_string()));
+        });
         const double port = n.number("port").value_or(o.port);
         if (!(port >= 0 && port <= 65535 && port == std::floor(port))) throw std::runtime_error("port must be 0-65535");
         o.port = static_cast<int>(port);
@@ -188,32 +212,37 @@ void load_nmos(Config& c, const json::Value& n, const fs::path& base, const std:
                 r.group = name;
                 r.essence = e;
                 r.route = in.route;
+                if (video)
+                    for (const auto& f : gen::all_formats())
+                        if (f.offered()) r.formats.push_back({f.name, f.width, f.height, f.fps_num, f.fps_den, f.interlaced});
                 o.receivers.push_back(std::move(r));
             }
         }
         if (c.output_enabled) {
             c.output_route = std::make_shared<net::Route>();
             const auto& f = c.output_generator.format;
-            for (const auto e : {net::Essence::Video, net::Essence::Audio}) {
+            std::vector<std::pair<std::string, int>> used;
+            for (const auto e : {net::Essence::Video, net::Essence::Audio, net::Essence::Ancillary}) {
                 nmos::SenderConfig s;
-                const bool video = e == net::Essence::Video;
-                const std::string setting = video ? "output_video" : "output_audio";
-                s.key = video ? "output/video" : "output/audio";
-                s.label = o.label + (video ? " Output video" : " Output audio");
+                const std::string kind = e == net::Essence::Video ? "video" : e == net::Essence::Audio ? "audio" : "ancillary";
+                const std::string setting = "output_" + kind;
+                each(setting.c_str(), [&](const json::Value& v) { s.to.push_back(nmos::multicast_address(v.is_string() ? v.as_string() : "", setting)); });
+                if (s.to.empty() && e == net::Essence::Ancillary) continue;   // then it is not sent
+                if (s.to.size() != o.paths.size())
+                    throw std::runtime_error(setting + (o.paths.size() == 2 ? " must be a list of two multicast addresses, one for each interface" : " must be one multicast address: there is one interface"));
+                for (const auto& a : s.to) {
+                    if (std::find(used.begin(), used.end(), a) != used.end()) throw std::runtime_error(setting + ": " + a.first + ":" + std::to_string(a.second) + " is given twice");
+                    used.push_back(a);
+                }
+                s.key = "output/" + kind;
+                s.label = o.label + " Output " + kind;
                 s.group = "Output";
                 s.essence = e;
                 s.route = c.output_route;
-                std::tie(s.group_address, s.port) = nmos::multicast_address(n.string(setting).value_or(""), setting);
-                s.width = f.width;
-                s.height = f.height;
-                s.fps_num = f.fps_num;
-                s.fps_den = f.fps_den;
-                s.interlaced = f.interlaced;
+                s.format = {f.name, f.width, f.height, f.fps_num, f.fps_den, f.interlaced};
                 s.channels = gen::kChannels;
                 o.senders.push_back(std::move(s));
             }
-            if (o.senders[0].group_address == o.senders[1].group_address && o.senders[0].port == o.senders[1].port)
-                throw std::runtime_error("output_video and output_audio must be different addresses");
         }
         if (o.receivers.empty() && o.senders.empty())
             throw std::runtime_error("there is nothing to connect: it needs an \"output\", or an input that listens to the network");
@@ -1524,7 +1553,14 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         else o.add_null("audio_filled");
         if (const auto* n = dynamic_cast<const net::NetSource*>(l.src)) {
             const auto c = n->counts();
-            o.add_raw("network", json::Object().add("sound_packets", c.packets).add("sound_lost", c.lost).add("sound_reordered", c.reordered)
+            std::string paths = "[";
+            if (const auto now = n->paths())
+                for (const auto& p : *now) {
+                    const double quiet_s = p.last_ns ? static_cast<double>(utc::system_ns() + static_cast<std::int64_t>(transport::kTaiMinusUtc) * 1000000000 - p.last_ns) * 1e-9 : -1;
+                    if (paths.size() > 1) paths += ',';
+                    paths += json::Object().add("connected", p.wanted).add("up", p.wanted && quiet_s >= 0 && quiet_s < 1).add("packets", p.packets).add("lost", p.lost).add("foreign", p.foreign).str();
+                }
+            o.add_raw("network", json::Object().add_raw("paths", paths + "]").add("sound_packets", c.packets).add("sound_lost", c.lost).add("sound_reordered", c.reordered)
                                      .add("sound_late", c.late).add("pictures", c.pictures).add("pictures_incomplete", c.incomplete)
                                      .add("timestamp_jumps", c.jumps).str());
         } else {

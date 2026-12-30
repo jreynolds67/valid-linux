@@ -202,6 +202,9 @@
   .vt td.vt-n { text-align: right; width: 1%; }
   .ntp-grid { display: grid; grid-template-columns: max-content minmax(0, 22em); gap: 6px 12px; align-items: center; margin: 6px 0; }
   .ntp-grid input { font: inherit; padding: 2px 6px; }
+  .so-grid { display: grid; grid-template-columns: max-content max-content repeat(var(--paths, 1), minmax(0, 15em)); gap: 6px 14px; align-items: center; margin: 6px 0; }
+  .so-grid .h { font-size: 11px; color: var(--dim); }
+  .so-grid input[type=text] { font: inherit; padding: 2px 6px; width: 100%; min-width: 0; box-sizing: border-box; font-variant-numeric: tabular-nums; }
   .ntp-grid input[type=time] { width: max-content; color-scheme: dark; }
   .vt td.vt-ref { width: 1%; }
   .vt td, .vt th, .vt td.vt-fmt, .vt th.vt-fmt, .vt td.vt-time, .vt th.vt-time { text-align: center; }
@@ -762,6 +765,7 @@
         <dt data-help="st_updated">Updated</dt><dd id="updated" data-help="st_updated">No data yet.</dd>
         <dt data-help="st_stream">Stream</dt><dd id="health" data-help="st_stream">–</dd>
         <dt data-help="st_filled">Missing audio filled</dt><dd id="filled" data-help="st_filled">–</dd>
+        <dt data-help="st_paths" id="paths-l" hidden>Network paths</dt><dd id="paths" data-help="st_paths" hidden>–</dd>
       </dl>
       <h3 class="gen-sub"><span data-help="st_profile">Analyzer profile</span></h3>
       <div style="margin-top:0"><span id="profile" data-help="st_profile">–</span></div>
@@ -793,6 +797,7 @@
         <dt data-help="nmos_node">This device</dt><dd id="nmos-node" data-help="nmos_node">–</dd>
         <dt data-help="nmos_drops">Times dropped</dt><dd id="nmos-drops" data-help="nmos_drops">–</dd>
         <dt data-help="nmos_refused">Refused</dt><dd id="nmos-refused" data-help="nmos_refused">–</dd>
+        <dt data-help="nmos_system" id="nmos-system-l" hidden>System settings</dt><dd id="nmos-system" data-help="nmos_system" hidden>–</dd>
       </dl>
       <h3 class="gen-sub"><span data-help="nmos_connections">Connections</span></h3>
       <dl class="info set-info" id="nmos-ends"></dl>
@@ -836,6 +841,7 @@
           <button type="button" role="tab" class="tab" id="tabb-tones" data-tab="tones" aria-controls="tab-tones">Tones</button>
           <button type="button" role="tab" class="tab" id="tabb-voice" data-tab="voice" aria-controls="tab-voice">Voice</button>
           <button type="button" role="tab" class="tab" id="tabb-picture" data-tab="picture" aria-controls="tab-picture">Picture</button>
+          <button type="button" role="tab" class="tab" id="tabb-streams" data-tab="streams" aria-controls="tab-streams" hidden>NMOS</button>
         </div><span class="spacer"></span>
           <button class="ctl" type="button" id="pw-setq" data-help="pw_setq">Security question</button>
           <button class="ctl" type="button" id="pw-change" data-help="pw_change">Change password</button>
@@ -924,6 +930,23 @@
         <div id="tc-msg" class="ctl-note"></div>
         </div>
       </section>
+      <section class="set-panel" id="tab-streams" role="tabpanel" aria-labelledby="tabb-streams" hidden>
+        <h3 class="gen-sub"><span data-help="so_streams">Output streams</span></h3>
+        <div class="so-grid" id="so-grid"></div>
+        <div class="gen-actions">
+          <button class="ctl" type="button" id="so-config" data-help="so_config">Use config addresses</button>
+          <span class="spacer"></span>
+          <button class="ctl" type="button" id="so-revert" data-help="g_revert" disabled>Revert</button>
+          <button class="ctl" type="button" id="so-apply" data-help="so_apply" disabled>Apply</button>
+        </div>
+        <div id="so-msg" class="ctl-note"></div>
+        <h3 class="gen-sub">Registry</h3>
+        <dl class="info set-info">
+          <dt data-help="nmos_state">Registration</dt><dd id="so-state" data-help="nmos_state">–</dd>
+          <dt data-help="nmos_registry">In use</dt><dd id="so-registry" data-help="nmos_registry">–</dd>
+          <dt data-help="nmos_node">This device</dt><dd id="so-node" data-help="nmos_node">–</dd>
+        </dl>
+      </section>
       </div>
     </section>
 </dialog>
@@ -946,6 +969,8 @@ const STATUS_TEXT = {
 // Puts a field's tooltip on an element: `key` names its text in TIPS,
 // `now` is what the element shows right now, more precisely.
 function tipOn(el, key, now) { el.dataset.help = key; el.title = now || ""; return el; }
+const PATH_NAMES = ["Red", "Blue"];
+let nmosPaths = 1;
 let last = null, lastUpdate = 0, connected = false, stopped = null;
 const events = [];
 
@@ -1303,6 +1328,12 @@ function draw(s) {
   if (s.events) { events.length = 0; for (const e of s.events) events.push(e); drawEvents(); }
   drawOverlay(s);
   $("health").textContent = s.discontinuities != null ? `${(s.stream_t || 0).toFixed(1)} s, ${s.discontinuities} discontinuities` : "–";
+  const np = (s.network && s.network.paths) || [], two = np.length > 1 && np.some((p) => p.connected) && nmosPaths > 1;
+  $("paths-l").hidden = $("paths").hidden = !two;
+  if (two) {
+    $("paths").textContent = np.map((p, i) => `${PATH_NAMES[i]}: ${!p.connected ? "not connected" : p.foreign ? "another stream" : !p.up ? "nothing received" : `receiving, ${p.lost.toLocaleString("en-US")} lost`}`).join(" · ");
+    $("paths").style.color = np.some((p) => p.connected && (p.foreign || !p.up)) ? "var(--amber)" : "";
+  }
   $("filled").textContent = s.audio_filled != null ? s.audio_filled.toLocaleString("en-US") : "–";
 }
 
@@ -2859,7 +2890,7 @@ requestAnimationFrame(mtTick);
 // the last tab and subtab are remembered in this browser.
 const setDlg = $("set-dlg");
 const TABS = ["columns", "analyzer", "status", "clock", "nmos", "events", "generator"];
-const GEN_TABS = ["text", "offsets", "tones", "voice", "picture"];
+const GEN_TABS = ["text", "offsets", "tones", "voice", "picture", "streams"];
 let setTab = null, genTab = "text", evSeen = null;
 function tabAvailable(t) { return !$("tabb-" + t).hidden; }
 
@@ -2914,35 +2945,49 @@ async function ntpSend(method, body) {
 $("ntp-save").addEventListener("click", () => ntpSend("PUT", { ntp_server: $("ntp-primary").value.trim(), fallback_server: $("ntp-fallback").value.trim() }));
 $("ntp-reset").addEventListener("click", () => ntpSend("DELETE"));
 
-// NMOS (Settings › NMOS): GET/PUT/DELETE /api/nmos. The tab is there when the
-// config turns NMOS on; its state is read once a second while it is open.
+// NMOS (Settings › NMOS, and Generator › NMOS for the output): GET/PUT/DELETE
+// /api/nmos. The tabs are there when the config turns NMOS on; the state is read
+// once a second while one of them is open.
 let nmosTimer = 0;
+const nmosOpen = () => setDlg.open && (setTab === "nmos" || (setTab === "generator" && genTab === "streams"));
 async function nmosLoad(fill) {
   clearTimeout(nmosTimer);
   try {
     const r = await fetch("api/nmos", { cache: "no-store", headers: genHeaders() });
     if (r.ok) nmosShow(await r.json(), fill);
   } catch (e) { /* tried again below */ }
-  if (setDlg.open && setTab === "nmos") nmosTimer = setTimeout(nmosLoad, 1000);
+  if (nmosOpen()) nmosTimer = setTimeout(nmosLoad, 1000);
 }
 function nmosShow(d, fill) {
   const n = d.nmos;
   $("tabb-nmos").hidden = !n.enabled;
+  const senders = n.enabled ? n.connections.filter((x) => x.sender) : [];
+  $("tabb-streams").hidden = !senders.length;
   if (!n.enabled) return;
+  nmosPaths = n.paths;
   if (fill && setTab === "nmos") { pwAccess = d.access; genGate(); }
   const host = (u) => (u || "").replace("http://", "");
   if (fill) $("nmos-url").value = host(n.registry);
   $("nmos-state").textContent = { off: "No registry set", connecting: "Connecting…", registered: n.refused.length ? "Registered in part" : "Registered",
     dropped: "Dropped by the registry, registering again", failed: "Not registered" }[n.state] + (n.error ? ": " + n.error : "");
   $("nmos-state").style.color = n.state === "failed" || n.state === "dropped" || n.refused.length ? "var(--amber)" : "";
-  $("nmos-registry").textContent = n.registry ? host(n.registry) + (n.api ? ` (IS-04 ${n.api})` : "") : "–";
+  for (const [to, from] of [["so-state", "nmos-state"]]) { $(to).textContent = $(from).textContent; $(to).style.color = $(from).style.color; }
+  $("so-node").textContent = `${n.address}:${n.port}`;
+  const y = n.system;
+  $("nmos-system-l").hidden = $("nmos-system").hidden = !y;
+  if (y) {
+    $("nmos-system").textContent = y.error !== undefined ? "Not received" + (y.error ? ": " + y.error : "") : `${y.label ? y.label + ": " : ""}heartbeat every ${y.heartbeat_s} s, PTP domain ${y.ptp_domain}`;
+    $("nmos-system").style.color = y.error ? "var(--amber)" : "";
+  }
+  streamsShow(senders, n.paths);
+  $("so-registry").textContent = $("nmos-registry").textContent = n.registry ? host(n.registry) + (n.api ? ` (IS-04 ${n.api})` : "") : "–";
   $("nmos-node").textContent = `${n.address}:${n.port}`;
   $("nmos-drops").textContent = n.drops;
   $("nmos-refused").textContent = n.refused.map((x) => `${x.label} (${x.type}): ${x.why}`).join("; ") || "None";
   $("nmos-ends").replaceChildren(...n.connections.flatMap((x) => {
     const dt = document.createElement("dt"), dd = document.createElement("dd");
     dt.textContent = x.label;
-    dd.textContent = !x.active ? (x.sender ? "Off" : "Not connected") : x.address + (x.source && !x.sender ? ` from ${x.source}` : "");
+    dd.textContent = !x.active ? (x.sender ? "Off" : "Not connected") : x.address;
     dt.dataset.help = dd.dataset.help = "nmos_connections";
     return [dt, dd];
   }));
@@ -2957,6 +3002,53 @@ async function nmosSend(method, body) {
 }
 $("nmos-save").addEventListener("click", () => nmosSend("PUT", { registry: $("nmos-url").value.trim() }));
 $("nmos-reset").addEventListener("click", () => nmosSend("DELETE"));
+
+// Generator › NMOS: where each stream of the output goes, by network path. What
+// is being edited stays as it is when a controller changes something meanwhile.
+const STREAM_NAMES = { video: "Video", audio: "Audio", data: "Timecode" };
+let soSaved = null, soPaths = 0;
+const soRead = () => [...$("so-grid").querySelectorAll("input[type=checkbox]")].map((c) => ({ kind: c.dataset.kind, on: c.checked,
+  to: [...$("so-grid").querySelectorAll(`input[type=text][data-kind="${c.dataset.kind}"]`)].map((i) => i.value.trim()) }));
+const soText = (l) => JSON.stringify(l.map((x) => [x.kind, x.on, x.to]));
+const soDirty = () => soSaved !== null && soText(soRead()) !== soText(soSaved);
+function soButtons() { $("so-revert").disabled = $("so-apply").disabled = !soDirty(); }
+function streamsShow(list, paths, force) {
+  const now = list.map((x) => ({ kind: x.kind, on: x.on, to: x.to }));
+  if (!force && soSaved && (soDirty() || soText(now) === soText(soSaved))) { soSaved = now; soButtons(); return; }
+  soSaved = now; soPaths = paths;
+  const g = $("so-grid"), head = (t, key) => { const s = document.createElement("span"); s.className = "h"; s.textContent = t; s.dataset.help = key; return s; };
+  g.style.setProperty("--paths", paths);
+  g.replaceChildren(head("Stream", "so_streams"), head("Send", "so_send"), ...(paths > 1 ? PATH_NAMES.slice(0, paths) : ["Address"]).map((t) => head(t, "so_address")));
+  for (const x of list) {
+    const name = document.createElement("span"), on = document.createElement("input");
+    name.textContent = STREAM_NAMES[x.kind] || x.kind; name.dataset.help = "so_streams";
+    on.type = "checkbox"; on.checked = x.on; on.dataset.kind = x.kind; on.dataset.help = "so_send"; on.setAttribute("aria-label", `Send ${name.textContent}`);
+    g.append(name, on, ...x.to.map((a, i) => {
+      const t = document.createElement("input");
+      t.type = "text"; t.value = a; t.dataset.kind = x.kind; t.placeholder = paths > 1 ? "Not sent" : ""; t.spellcheck = false; t.autocomplete = "off";
+      t.setAttribute("aria-label", `${name.textContent} ${paths > 1 ? PATH_NAMES[i] : "address"}`);
+      return tipOn(t, "so_address", `The config file says ${x.configured_to[i]}`);
+    }));
+  }
+  soButtons();
+}
+async function streamsSend(output, text) {
+  const d = await clockSend("PUT", { output }, $("so-msg"), "api/nmos");
+  if (!d) return;
+  streamsShow(d.nmos.connections.filter((x) => x.sender), d.nmos.paths, true);
+  nmosShow(d);
+  $("so-msg").textContent = text;
+}
+$("so-grid").addEventListener("input", () => { $("so-msg").textContent = ""; soButtons(); });
+$("so-apply").addEventListener("click", () => streamsSend(soRead(), "Applied."));
+$("so-config").addEventListener("click", () => streamsSend(null, "Back to the config file's addresses."));
+$("so-revert").addEventListener("click", () => {
+  $("so-grid").querySelectorAll("input[type=checkbox]").forEach((c, i) => {
+    c.checked = soSaved[i].on;
+    $("so-grid").querySelectorAll(`input[type=text][data-kind="${c.dataset.kind}"]`).forEach((t, p) => { t.value = soSaved[i].to[p]; });
+  });
+  $("so-msg").textContent = ""; soButtons();
+});
 nmosLoad(true);
 function selectTab(list, t) {
   for (const k of list) {
@@ -2982,10 +3074,11 @@ function showTab(t) {
   else if (t === "generator") { showGenTab(genTab); pwFocus(); }
 }
 function showGenTab(t) {
-  genTab = GEN_TABS.includes(t) ? t : "text";
+  genTab = GEN_TABS.includes(t) && tabAvailable(t) ? t : "text";
   selectTab(GEN_TABS, genTab);
   remember("valid.settings.gentab", genTab);
   if (genTab === "text") genDraw();
+  else if (genTab === "streams") nmosLoad();
 }
 function openSettings(t) {
   if (!setDlg.open) setDlg.showModal();
@@ -3332,6 +3425,8 @@ const TIPS = {
     Signal loss, a format change, an overloaded computer or Restart measurement all add one.`],
   st_filled: ["Missing audio filled", `How many times a short piece of sound (up to 34 ms) did not arrive and the analyzer put silence in its place, since it started. The reading stays locked and skips the cycle it touches. It should stay at 0 on a healthy network.
     A longer piece of missing audio counts as a break and clears the readings.`],
+  st_paths: ["Network paths", `How each of the two networks is doing for this input. Both should say “receiving”. The analyzer takes every packet from whichever has it, so the readings do not change when one is lost.
+    Lost counts what did not arrive on that network since the connection was made. “Another stream” means it carries something else than the other network, so it is not used. Check what this input is connected to there.`],
   st_profile: ["Analyzer profile", `The description of the test signal the analyzer expects, chosen to match the input format. A Glass phone uses none. UNVERIFIED means it was worked out from another format and has not been checked on a real recording yet.`],
   // Settings › Clock
   ntp_live: ["Time server in use", `The server the analyzer is taking its time from. Normally that is your primary. “Fallback” means the primary is not answering, and “not synced” means neither is, so Latency has no trusted time. Check the server and the network to it.`],
@@ -3349,10 +3444,18 @@ const TIPS = {
   nmos_node: ["This device", `The address where controllers reach the analyzer to connect its inputs and output. It must be one they can get to over the network.`],
   nmos_drops: ["Times dropped", `How many times the registry forgot the analyzer, which then registered again by itself. It counts from when the analyzer started and should stay at 0. A registry that restarts adds one. If it keeps growing, the fault is between the analyzer and the registry, and the registry's log should say why.`],
   nmos_refused: ["Refused", `What the registry did not accept, with its own words for the reason. It should say None. The analyzer sends a refused part again a few times and keeps the rest registered.`],
-  nmos_connections: ["Connections", `The multicast address each input listens to and the output sends to, as set by the NMOS controller. An input that is not connected receives nothing. Connecting an input to another source clears its readings; making the same connection again does not.`],
+  nmos_system: ["System settings", `What the plant's system server (IS-09) tells every device: how often to report to the registry, and the PTP domain. The analyzer asks once when it starts. If it says “Not received”, it asks again by itself and uses the usual 5 s meanwhile.`],
+  nmos_connections: ["Connections", `The multicast address each input listens to and the output sends to, as set by the NMOS controller. With a red and a blue network there are two. An input that is not connected receives nothing. Connecting an input to another source clears its readings; making the same connection again does not.`],
   nmos_url: ["Registry address", `The address and port of the NMOS registry, for example 192.0.2.10:8080. Leave it blank to register with none.`],
   nmos_save: ["Save", `Moves to this registry now and keeps it when the analyzer restarts. The connections do not change.`],
   nmos_reset: ["Reset", `Goes back to the registry in the config file.`],
+  // Settings › Generator › NMOS
+  so_streams: ["Output streams", `The streams the generator sends: the picture, the 16 channels of sound and the timecode. An NMOS controller can change all of this too, and the last change counts. It is kept when the analyzer restarts.`],
+  so_send: ["Send", `Whether this stream is sent at all. Turning one off leaves receivers connected to it with nothing.`],
+  so_address: ["Address", `The multicast address and port this stream is sent to, for example 239.1.1.1:5004. No other sender on the network may use the same one. With a red and a blue network, each has its own, and the stream is sent to both. Leave one blank to send only on the other.
+    Receivers that are connected already do not follow a new address by themselves. Take the source again on the controller.`],
+  so_apply: ["Apply", `Sends to these addresses from now on.`],
+  so_config: ["Use config addresses", `Turns every stream on and sends it to the addresses in the config file.`],
   // Settings › Events
   events: ["Events", `What the analyzer has noticed, newest first, with times in UTC: locks, losses, changes in offset, and settings changed by operators. It goes quiet once every channel is locked. Repeated losses point to an unstable source.`],
   // Generator password

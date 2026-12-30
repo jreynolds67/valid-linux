@@ -251,7 +251,12 @@ public:
     void add_note(std::string text);
     // The NMOS node's status_json() and set_registry(), for Settings > NMOS and
     // /api/nmos; nullptr: there is none (any more).
-    void set_nmos(std::function<std::string()> status, std::function<void(const std::optional<std::string>&)> set_registry);
+    struct Nmos {
+        std::function<std::string()> status;
+        std::function<void(const std::optional<std::string>&)> set_registry;
+        std::function<void(const json::Value*, const std::string& peer)> set_output;
+    };
+    void set_nmos(Nmos n);
     std::vector<std::string> take_notes();
     // Renders draft text for the placement preview (JSON, see genpanel).
     // Called on the server thread: it must be thread-safe and quick (it is
@@ -337,9 +342,8 @@ private:
     std::string gen_lock_;
     std::vector<std::string> notes_;
     LayoutFn gen_layout_;
-    std::mutex nmos_m_;     // held for a call to either
-    std::function<std::string()> nmos_status_;
-    std::function<void(const std::optional<std::string>&)> nmos_set_;
+    std::mutex nmos_m_;     // held for a call to one of them
+    Nmos nmos_;
     std::mutex layout_mu_;  // held for a layout call (see set_generator_layout)
     bool ui_saved_ = false;                // ui_hidden_ came from ui_file
     std::vector<std::string> ui_hidden_;   // the current default hidden columns

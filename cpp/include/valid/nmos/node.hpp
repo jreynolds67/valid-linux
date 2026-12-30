@@ -1,8 +1,10 @@
 // NMOS: VALID as a Node of the plant's registry (AMWA IS-04 v1.3 and v1.2)
 // whose inputs and output a controller can connect (IS-05 v1.1 and v1.0).
 //
-// The Node describes one Device. Each input has a video and an audio Receiver;
-// the output has a video and an audio Sender, with a Source and a Flow each.
+// The Node describes one Device. Each input has a video and an audio Receiver,
+// which say what they can take (BCP-004-01); the output has a video, an audio and
+// an ancillary Sender, with a Source and a Flow each. With two network interfaces
+// each of them has two paths (ST 2022-7).
 // What a controller activates goes into the net::Route of that input or
 // output, which its port follows. Nothing else in VALID hears of it: a new
 // source comes to the reader as a lost signal, like any other.
@@ -17,9 +19,12 @@
 //     started over instead would never be registered with a registry that
 //     refuses one thing. Every refusal is kept with the registry's own words.
 //   - A registry that keeps dropping the Node is given longer and longer pauses.
+//   - The plant's system server (IS-09), if one is given, is asked once at the
+//     start, and again until it answers: how often to send heartbeats, and the
+//     PTP domain. Without an answer all goes on as without a server.
 //
-// Not done: ST 2022-7 (two paths), DNS-SD, https and authorization, the ancillary
-// stream, and IS-04's old way to connect (PUT .../target).
+// Not done: DNS-SD, https and authorization, IS-09's syslog, and IS-04's old way
+// to connect (PUT .../target).
 #pragma once
 
 #include "valid/json.hpp"
@@ -44,22 +49,29 @@ namespace valid::nmos {
 
 inline constexpr int kTries = 3;
 
+struct Format {                            // of pictures; the rate is of whole frames
+    std::string name;
+    int width = 0, height = 0, fps_num = 0, fps_den = 1;
+    bool interlaced = false;               // upper field first
+};
+
 struct ReceiverConfig {
     std::string key;                       // names it in state_file: "input1/video"
     std::string label, group;              // group: the input, "Input 1"
     net::Essence essence = net::Essence::Video;
     std::shared_ptr<net::Route> route;
+    std::vector<Format> formats;           // video: those it reads; empty: not said
 };
 
 struct SenderConfig {
     std::string key, label, group;
     net::Essence essence = net::Essence::Video;
     std::shared_ptr<net::Route> route;
-    std::string group_address;             // where it sends until a controller says otherwise, and for "auto"
-    int port = 5004;
-    // Video.
-    int width = 0, height = 0, fps_num = 0, fps_den = 1;   // rate of whole frames
-    bool interlaced = false;               // upper field first
+    // Where it sends until a controller says otherwise, and for "auto": a group
+    // and a port for each path.
+    std::vector<std::pair<std::string, int>> to;
+    // Video and ancillary.
+    Format format;
     std::string packing = "2110BPM", sender_type = "2110TPN";
     // Audio: L24 at 48 kHz.
     int channels = 0;
@@ -74,14 +86,27 @@ struct PtpClock {
     bool operator==(const PtpClock&) const = default;
 };
 
+// A network interface of the streams. What is empty is asked of the system, which
+// does not know a port that a driver of ours has taken over.
+struct PathConfig {
+    std::string interface, ip, mac;        // interface: name or address; empty: the one that has Options::address
+};
+
+// The plant's settings (IS-09).
+struct System {
+    std::string id, version, label;
+    int heartbeat_s = 5, ptp_domain = 0, announce_receipt_timeout = 3;
+    bool operator==(const System&) const = default;
+};
+
 struct Options {
     std::string label = "VALID";
     std::string host = "0.0.0.0";          // to listen on
     int port = 3212;                       // 0: any free one (tests)
     std::string address;                   // where others reach the Node; empty: this machine's address towards the registry
-    std::string interface;                 // of the streams: name or address; empty: the one that has `address`
-    std::string interface_mac, interface_ip;   // for a card the system does not list
+    std::vector<PathConfig> paths{{}};     // one, or two (red, blue)
     std::vector<std::string> registries;   // "http://host:port", best first; one set on the page replaces them
+    std::vector<std::string> systems;      // IS-09 servers, likewise; empty: none is asked
     std::string state_file;                // empty: new ids at every start
     double heartbeat_s = 5;
     double timeout_s = 4;                  // of a request to the registry
@@ -111,9 +136,16 @@ public:
     int port() const { return server_.port(); }
 
     void set_clock(std::optional<PtpClock> clock);
+    // The plant's settings, once its server has answered.
+    std::optional<System> system() const;
     // The registry to use from now on, kept in state_file; "": none; nullopt: the
     // configured ones again. Throws std::invalid_argument.
     void set_registry(const std::optional<std::string>& text);
+    // Sends the output's streams elsewhere, as a controller would: a list of
+    // {"kind": "video" | "audio" | "data", "on": bool, "to": ["group:port", ...]},
+    // an address for each path, "" for a path it is not sent on. nullptr: where the
+    // config says. Throws std::invalid_argument, and then nothing has changed.
+    void set_output(const json::Value* list, const std::string& peer);
     // For the page: the registry's state and what is connected.
     std::string status_json() const;
 
@@ -132,7 +164,7 @@ private:
     struct Settings {                      // what is staged, or active
         bool master_enable = false;
         std::optional<std::string> peer;   // sender_id or receiver_id
-        Params params;                     // one path
+        std::vector<Params> params;        // by path
         std::optional<std::string> file, file_type;   // a Receiver's transport file
     };
     struct Activation {
@@ -166,6 +198,8 @@ private:
     void build();
     void changed(const std::string& id);   // a new version of this resource
     Resource* find(const std::string& id);
+    json::Value clock_json() const;
+    json::Value caps(const End& e) const;
     std::string api_base() const;
     void set_address(const std::string& address);
 
@@ -176,6 +210,8 @@ private:
     // Throws std::invalid_argument when what is staged cannot be activated.
     void activate(End& e, const std::string& mode, const std::optional<std::string>& requested, const std::string& peer);
     void apply(End& e);
+    static std::string where(const End& e);
+    static std::string target(const Params& p);   // of a Sender
     void take_file(End& e, Settings& s) const;
     json::Value settings_json(const End& e, const Settings& s, const Activation& a) const;
     json::Value constraints(const End& e) const;
@@ -183,6 +219,7 @@ private:
 
     // The registry's side, on its own thread.
     void registry_loop();
+    void ask_system();                      // when it is time to
     enum class Outcome { Trouble, Left };   // Left: stopped, or other registries
     Outcome session(const std::string& base, unsigned generation);
     // Until then, or until something else than `seen` is to be sent. false: stopped, or other registries.
@@ -204,7 +241,11 @@ private:
     std::vector<End> ends_;
     std::int64_t last_version_ = 0;
     std::string address_;
-    NetInterface interface_;
+    std::vector<NetInterface> interfaces_;  // by path
+    std::string caps_version_;
+    std::optional<System> system_;
+    std::string system_error_;
+    std::string system_seen_;               // id and version at the last start
     std::optional<PtpClock> clock_;
     std::optional<std::string> page_registry_;
     std::vector<std::string> registries_;
@@ -223,6 +264,7 @@ private:
     int quick_drops_ = 0;
     double not_before_ = 0;
     double backoff_ = 1;
+    double system_at_ = 0, system_backoff_ = 1;   // when to ask again
 };
 
 }  // namespace valid::nmos

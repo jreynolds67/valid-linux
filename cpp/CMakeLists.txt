@@ -139,7 +139,7 @@ target_include_directories(valid_playout PUBLIC include)
 target_link_libraries(valid_playout PUBLIC valid_gen valid_utc Threads::Threads)
 
 # ST 2110 on a plain network card: the receiver, and a simulated input.
-add_library(valid_net src/net/receiver.cpp src/net/sim_port.cpp src/net/sim_output.cpp)
+add_library(valid_net src/net/receiver.cpp src/net/merge.cpp src/net/anc.cpp src/net/sim_port.cpp src/net/sim_output.cpp)
 target_include_directories(valid_net PUBLIC include)
 target_link_libraries(valid_net PUBLIC valid_playout valid_transport valid_st2110 valid_core)   # each uses the other: InputFormat
 
@@ -355,6 +355,13 @@ target_link_libraries(test_nmos PRIVATE valid_core)
 add_test(NAME nmos COMMAND test_nmos)
 add_test(NAME nmos_route COMMAND test_nmos route "${CMAKE_CURRENT_SOURCE_DIR}/..")
 set_tests_properties(nmos nmos_route PROPERTIES RUN_SERIAL TRUE)   # against the clock
+
+# One stream on two network paths (ST 2022-7), and the ancillary data.
+add_executable(test_two_paths tests/test_two_paths.cpp)
+target_link_libraries(test_two_paths PRIVATE valid_core)
+add_test(NAME two_paths COMMAND test_two_paths)
+add_test(NAME two_paths_service COMMAND test_two_paths service "${CMAKE_CURRENT_SOURCE_DIR}/..")
+set_tests_properties(two_paths_service PROPERTIES RUN_SERIAL TRUE)   # against the clock
 
 add_executable(test_missing_sound tests/test_missing_sound.cpp)
 target_link_libraries(test_missing_sound PRIVATE valid_core)

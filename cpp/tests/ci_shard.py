@@ -23,7 +23,8 @@ SECONDS = {
     # Alone on the machine (RUN_SERIAL), so they count twice.
     "service": 350, "web": 28, "timecode": 52, "source_switch": 160, "playout_realtime": 70,
     "playout_readings": 50, "playout_pictures": 40,
-    "net_service": 110, "net_service_output": 85, "nmos": 15, "nmos_route": 95,
+    "net_service": 110, "net_service_output": 85, "nmos": 25, "nmos_route": 95,
+    "two_paths": 6, "two_paths_service": 60,
 }
 OTHER = 5
 

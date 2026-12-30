@@ -86,7 +86,17 @@ Response error(int code, const std::string& what) {
     return {code, json::Object().add("code", code).add("error", what).add_null("debug").str()};
 }
 
-const char* essence_name(net::Essence e) { return e == net::Essence::Video ? "video" : "audio"; }
+const char* essence_name(net::Essence e) { return e == net::Essence::Video ? "video" : e == net::Essence::Audio ? "audio" : "data"; }
+const char* group_role(net::Essence e) { return e == net::Essence::Video ? "Video" : e == net::Essence::Audio ? "Audio" : "Ancillary"; }
+
+V rational(int n, int d) { return obj({{"numerator", num(n)}, {"denominator", num(d)}}); }
+V only(A values) { return obj({{"enum", arr(std::move(values))}}); }
+
+// VPID_Code (ST 352): the SDI interface whose line numbers the ancillary packets use.
+int vpid_code(const Format& f) {
+    if (f.height == 720) return 132;
+    return !f.interlaced && f.fps_num > 30 * f.fps_den ? 137 : 133;
+}
 
 // Of the registry's answer, what a person can use.
 std::string words(const Reply& r) {
@@ -100,6 +110,12 @@ std::string words(const Reply& r) {
     if (t.starts_with("<")) t.clear();   // a web server's own page
     if (t.size() > 300) t = t.substr(0, 300) + "...";
     return "HTTP " + std::to_string(r.code) + (t.empty() ? "" : ": " + t);
+}
+
+std::string addresses(const SenderConfig& s) {
+    std::string t;
+    for (const auto& [group, port] : s.to) t += (t.empty() ? "" : " ") + group + ":" + std::to_string(port);
+    return t;
 }
 
 constexpr const char* kNodeApis[] = {"v1.2", "v1.3"};
@@ -143,6 +159,7 @@ void Node::load_state() {
             for (const auto& [k, v] : ids->as_object())
                 if (v.is_string() && is_uuid(v.as_string())) ids_[k] = v.as_string();
         page_registry_ = saved_.string("registry");
+        system_seen_ = saved_.string("system").value_or("");
         if (page_registry_ && !page_registry_->empty()) page_registry_ = base_url(*page_registry_);
     } catch (const std::exception& e) {
         saved_ = V();
@@ -157,13 +174,16 @@ void Node::save_state() {
     M ids, ends;
     for (const auto& [k, v] : ids_) ids[k] = str(v);
     for (const auto& e : ends_) {
-        M x{{"master_enable", flag(e.active.master_enable)}, {"peer", str_or_null(e.active.peer)}, {"params", obj(e.active.params)},
+        A legs;
+        for (const auto& p : e.active.params) legs.push_back(obj(p));
+        M x{{"master_enable", flag(e.active.master_enable)}, {"peer", str_or_null(e.active.peer)}, {"params", arr(std::move(legs))},
             {"file", str_or_null(e.active.file)}, {"file_type", str_or_null(e.active.file_type)}};
         // Another address in the configuration wins over what was active.
-        if (e.sender) x["configured"] = str(opt_.senders[e.index].group_address + ":" + std::to_string(opt_.senders[e.index].port));
+        if (e.sender) x["configured"] = str(addresses(opt_.senders[e.index]));
         ends[e.key] = obj(std::move(x));
     }
     M all{{"ids", obj(std::move(ids))}, {"connections", obj(std::move(ends))}};
+    if (!system_seen_.empty()) all["system"] = str(system_seen_);
     if (page_registry_) all["registry"] = str(*page_registry_);
     if (!write_file(opt_.state_file, json::dump(obj(std::move(all))))) note("cannot write " + opt_.state_file);
 }
@@ -193,14 +213,24 @@ void Node::changed(const std::string& id) {
 }
 
 void Node::build() {
-    interface_ = interface_of(opt_.interface.empty() ? address_ : opt_.interface);
-    if (!opt_.interface_ip.empty()) interface_.ip = opt_.interface_ip;
-    if (!opt_.interface_mac.empty()) interface_.mac = opt_.interface_mac;
-    if (interface_.ip.empty()) interface_.ip = address_;
-    if (interface_.name.empty()) interface_.name = opt_.interface.empty() || ipv4(opt_.interface) >= 0 ? "eth0" : opt_.interface;
     const std::string node = id_of("node"), device = id_of("device");
-    if (interface_.mac.empty()) {   // not known: one of our own making, marked as such (02)
-        interface_.mac = "02-" + node.substr(0, 2) + "-" + node.substr(2, 2) + "-" + node.substr(4, 2) + "-" + node.substr(6, 2) + "-" + node.substr(9, 2);
+    interfaces_.clear();
+    for (std::size_t p = 0; p < opt_.paths.size(); ++p) {
+        const auto& c = opt_.paths[p];
+        auto i = interface_of(c.interface.empty() ? address_ : c.interface);
+        if (!c.ip.empty()) i.ip = c.ip;
+        if (!c.mac.empty()) i.mac = c.mac;
+        if (i.ip.empty()) i.ip = address_;
+        if (i.name.empty()) i.name = c.interface.empty() || ipv4(c.interface) >= 0 ? "eth" + std::to_string(p) : c.interface;
+        if (i.mac.empty()) {   // not known: one of our own making, marked as such (02)
+            i.mac = (p ? "06-" : "02-") + node.substr(0, 2) + "-" + node.substr(2, 2) + "-" + node.substr(4, 2) + "-" + node.substr(6, 2) + "-" + node.substr(9, 2);
+        }
+        interfaces_.push_back(std::move(i));
+    }
+    A bindings, interfaces;
+    for (const auto& i : interfaces_) {
+        bindings.push_back(str(i.name));
+        interfaces.push_back(obj({{"name", str(i.name)}, {"chassis_id", str(interfaces_[0].mac)}, {"port_id", str(i.mac)}}));
     }
 
     resources_.clear();
@@ -218,19 +248,15 @@ void Node::build() {
         resources_.push_back(std::move(r));
     };
     const auto grouped = [](const std::string& group, net::Essence e) {
-        return obj({{"urn:x-nmos:tag:grouphint/v1.0", arr({str(group + ":" + (e == net::Essence::Video ? "Video" : "Audio"))})}});
+        return obj({{"urn:x-nmos:tag:grouphint/v1.0", arr({str(group + ":" + group_role(e))})}});
     };
 
     A versions;
     for (const auto* v : kNodeApis) versions.push_back(str(v));
-    M clock{{"name", str("clk0")}, {"ref_type", str("internal")}};
-    if (clock_)
-        clock = {{"name", str("clk0")}, {"ref_type", str("ptp")}, {"traceable", flag(clock_->traceable)}, {"version", str("IEEE1588-2008")},
-                 {"gmid", str(clock_->grandmaster)}, {"locked", flag(clock_->locked)}};
     add("node", node, opt_.label, "VALID lip-sync analyzer",
-        {{"href", str(api_base() + "/")}, {"caps", obj({})}, {"services", arr({})}, {"clocks", arr({obj(clock)})},
+        {{"href", str(api_base() + "/")}, {"caps", obj({})}, {"services", arr({})}, {"clocks", arr({clock_json()})},
          {"api", obj({{"versions", arr(versions)}, {"endpoints", arr({obj({{"host", str(address_)}, {"port", num(server_.port())}, {"protocol", str("http")}})})}})},
-         {"interfaces", arr({obj({{"name", str(interface_.name)}, {"chassis_id", str(interface_.mac)}, {"port_id", str(interface_.mac)}})})}});
+         {"interfaces", arr(interfaces)}});
 
     A controls, senders, receivers;
     for (const auto* v : kConnectionApis)
@@ -244,16 +270,17 @@ void Node::build() {
         for (const auto& e : ends_) {
             if (!e.sender) continue;
             const auto& s = opt_.senders[e.index];
-            const bool video = s.essence == net::Essence::Video;
+            const bool video = s.essence == net::Essence::Video, data = s.essence == net::Essence::Ancillary;
+            const auto& f = s.format;
             const std::string source = id_of("source/" + s.key), flow = id_of("flow/" + s.key), format = std::string("urn:x-nmos:format:") + essence_name(s.essence);
-            const V rate = obj({{"numerator", num(s.fps_num)}, {"denominator", num(s.fps_den)}});
+            const V rate = rational(f.fps_num, f.fps_den);
             M d{{"device_id", str(device)}};
             if (type[1] == 'o') {   // source
                 d["format"] = str(format);
                 d["caps"] = obj({});
                 d["parents"] = arr({});
                 d["clock_name"] = str("clk0");
-                if (video) {
+                if (video || data) {
                     d["grain_rate"] = rate;
                 } else {
                     A channels;
@@ -271,16 +298,20 @@ void Node::build() {
                 d["parents"] = arr({});
                 if (video) {
                     const auto part = [&](const char* name, int width) {
-                        return obj({{"name", str(name)}, {"width", num(width)}, {"height", num(s.height)}, {"bit_depth", num(10)}});
+                        return obj({{"name", str(name)}, {"width", num(width)}, {"height", num(f.height)}, {"bit_depth", num(10)}});
                     };
                     d["grain_rate"] = rate;
                     d["media_type"] = str("video/raw");
-                    d["frame_width"] = num(s.width);
-                    d["frame_height"] = num(s.height);
-                    d["interlace_mode"] = str(s.interlaced ? "interlaced_tff" : "progressive");
+                    d["frame_width"] = num(f.width);
+                    d["frame_height"] = num(f.height);
+                    d["interlace_mode"] = str(f.interlaced ? "interlaced_tff" : "progressive");
                     d["colorspace"] = str("BT709");
                     d["transfer_characteristic"] = str("SDR");
-                    d["components"] = arr({part("Y", s.width), part("Cb", s.width / 2), part("Cr", s.width / 2)});
+                    d["components"] = arr({part("Y", f.width), part("Cb", f.width / 2), part("Cr", f.width / 2)});
+                } else if (data) {
+                    d["grain_rate"] = rate;
+                    d["media_type"] = str("video/smpte291");
+                    d["DID_SDID"] = arr({obj({{"DID", str("0x60")}, {"SDID", str("0x60")}})});   // timecode, ST 12-2
                 } else {
                     d["media_type"] = str("audio/L24");
                     d["bit_depth"] = num(24);
@@ -291,7 +322,7 @@ void Node::build() {
                 d["flow_id"] = str(flow);
                 d["transport"] = str("urn:x-nmos:transport:rtp.mcast");
                 d["manifest_href"] = str(api_base() + "/x-nmos/connection/v1.1/single/senders/" + e.id + "/transportfile");
-                d["interface_bindings"] = arr({str(interface_.name)});
+                d["interface_bindings"] = arr(bindings);
                 d["subscription"] = obj({{"receiver_id", V::null()}, {"active", flag(e.active.master_enable)}});
                 d["tags"] = grouped(s.group, s.essence);
                 add(type, e.id, s.label, "", std::move(d));
@@ -300,14 +331,51 @@ void Node::build() {
     for (const auto& e : ends_) {
         if (e.sender) continue;
         const auto& r = opt_.receivers[e.index];
-        const bool video = r.essence == net::Essence::Video;
         add("receiver", e.id, r.label, "",
             {{"device_id", str(device)}, {"transport", str("urn:x-nmos:transport:rtp.mcast")}, {"format", str(std::string("urn:x-nmos:format:") + essence_name(r.essence))},
-             {"caps", obj({{"media_types", video ? arr({str("video/raw")}) : arr({str("audio/L24"), str("audio/L16")})}})},
-             {"interface_bindings", arr({str(interface_.name)})}, {"tags", grouped(r.group, r.essence)},
+             {"caps", caps(e)},
+             {"interface_bindings", arr(bindings)}, {"tags", grouped(r.group, r.essence)},
              {"subscription", obj({{"sender_id", e.active.master_enable ? str_or_null(e.active.peer) : V::null()}, {"active", flag(e.active.master_enable)}})}});
     }
     cv_.notify_all();
+}
+
+V Node::clock_json() const {
+    if (!clock_) return obj({{"name", str("clk0")}, {"ref_type", str("internal")}});
+    return obj({{"name", str("clk0")}, {"ref_type", str("ptp")}, {"traceable", flag(clock_->traceable)}, {"version", str("IEEE1588-2008")},
+                {"gmid", str(clock_->grandmaster)}, {"locked", flag(clock_->locked)}});
+}
+
+// BCP-004-01: what a Receiver can take, for controllers to compare with the senders.
+V Node::caps(const End& e) const {
+    const auto& r = opt_.receivers[e.index];
+    A sets;
+    if (r.essence == net::Essence::Audio) {
+        const auto set = [&](const char* label, double ptime) {
+            sets.push_back(obj({{"urn:x-nmos:cap:meta:label", str(label)},
+                                {"urn:x-nmos:cap:format:media_type", only({str("audio/L24"), str("audio/L16")})},
+                                {"urn:x-nmos:cap:format:channel_count", obj({{"minimum", num(1)}, {"maximum", num(64)}})},
+                                {"urn:x-nmos:cap:format:sample_rate", only({rational(48000, 1)})},
+                                {"urn:x-nmos:cap:format:sample_depth", only({num(24), num(16)})},
+                                {"urn:x-nmos:cap:transport:packet_time", only({num(ptime)})}}));
+        };
+        set("PCM 48 kHz, 0.125 ms packets", 0.125);
+        set("PCM 48 kHz, 1 ms packets", 1);
+        return obj({{"media_types", arr({str("audio/L24"), str("audio/L16")})}, {"constraint_sets", arr(sets)}, {"version", str(caps_version_)}});
+    }
+    if (r.formats.empty()) return obj({{"media_types", arr({str("video/raw")})}});
+    for (const auto& f : r.formats)
+        sets.push_back(obj({{"urn:x-nmos:cap:meta:label", str(f.name)},
+                            {"urn:x-nmos:cap:format:media_type", only({str("video/raw")})},
+                            {"urn:x-nmos:cap:format:frame_width", only({num(f.width)})},
+                            {"urn:x-nmos:cap:format:frame_height", only({num(f.height)})},
+                            {"urn:x-nmos:cap:format:interlace_mode", only({str(f.interlaced ? "interlaced_tff" : "progressive")})},
+                            {"urn:x-nmos:cap:format:grain_rate", only({rational(f.fps_num, f.fps_den)})},
+                            {"urn:x-nmos:cap:format:color_sampling", only({str("YCbCr-4:2:2")})},
+                            {"urn:x-nmos:cap:format:component_depth", only({num(10)})},
+                            {"urn:x-nmos:cap:format:colorspace", only({str("BT709")})},
+                            {"urn:x-nmos:cap:format:transfer_characteristic", only({str("SDR")})}}));
+    return obj({{"media_types", arr({str("video/raw")})}, {"constraint_sets", arr(sets)}, {"version", str(caps_version_)}});
 }
 
 void Node::set_address(const std::string& address) {
@@ -315,16 +383,16 @@ void Node::set_address(const std::string& address) {
     address_ = address;
     if (!started_) return;
     build();
-    for (auto& e : ends_)   // "auto" and the SDPs follow the interface
-        if (e.sender) {
-            e.active.params["source_ip"] = str(interface_.ip);
-            e.staged.params["source_ip"] = str("auto");
-            e.file_version = new_version();
-            apply(e);
-        } else {
-            e.active.params["interface_ip"] = str(interface_.ip);
-            e.staged.params["interface_ip"] = str("auto");
+    for (auto& e : ends_) {   // "auto" and the SDPs follow the interfaces
+        const char* const own = e.sender ? "source_ip" : "interface_ip";
+        for (std::size_t p = 0; p < interfaces_.size(); ++p) {
+            e.active.params[p][own] = str(interfaces_[p].ip);
+            e.staged.params[p][own] = str("auto");
         }
+        if (!e.sender) continue;
+        e.file_version = new_version();
+        apply(e);
+    }
 }
 
 void Node::set_clock(std::optional<PtpClock> clock) {
@@ -335,12 +403,10 @@ void Node::set_clock(std::optional<PtpClock> clock) {
     const bool sdps = clock.has_value() != clock_.has_value() || (clock && (clock->grandmaster != clock_->grandmaster || clock->domain != clock_->domain));
     clock_ = std::move(clock);
     if (!started_) return;
-    M c{{"name", str("clk0")}, {"ref_type", str("internal")}};
-    if (clock_)
-        c = {{"name", str("clk0")}, {"ref_type", str("ptp")}, {"traceable", flag(clock_->traceable)}, {"version", str("IEEE1588-2008")},
-             {"gmid", str(clock_->grandmaster)}, {"locked", flag(clock_->locked)}};
-    find(id_of("node"))->data["clocks"] = arr({obj(c)});
+    find(id_of("node"))->data["clocks"] = arr({clock_json()});
     changed(id_of("node"));
+    if (clock_ && system_ && clock_->domain != system_->ptp_domain)
+        note("PTP runs in domain " + std::to_string(clock_->domain) + ", but the plant's system server says " + std::to_string(system_->ptp_domain));
     if (sdps)
         for (auto& e : ends_)
             if (e.sender) {
@@ -374,28 +440,40 @@ void Node::start() {
                 ends_.push_back(std::move(e));
             }
         started_ = true;
-        build();   // the interface is known from here on
+        caps_version_ = stamp(new_version());
+        build();   // the interfaces are known from here on
+        for (std::size_t p = 0; p < interfaces_.size(); ++p) {
+            const auto& c = opt_.paths[p];
+            const std::string which = c.interface.empty() ? "interface " + std::to_string(p + 1) : "\"" + c.interface + "\"";
+            if (c.ip.empty() && !c.interface.empty() && interface_of(c.interface).ip.empty())
+                throw std::runtime_error(which + " is not an interface of this machine with an address; give its \"ip\"");
+            if (p && interfaces_[p].ip == interfaces_[0].ip) throw std::runtime_error("both interfaces have the address " + interfaces_[0].ip);
+        }
         for (auto& e : ends_) {
             std::string configured;
             if (e.sender) {
-                const auto& s = opt_.senders[e.index];
-                configured = s.group_address + ":" + std::to_string(s.port);
+                configured = addresses(opt_.senders[e.index]);
                 e.staged.master_enable = true;
-                e.staged.params = {{"source_ip", str("auto")}, {"destination_ip", str("auto")}, {"source_port", str("auto")}, {"destination_port", str("auto")}, {"rtp_enabled", flag(true)}};
+                e.staged.params.assign(interfaces_.size(), {{"source_ip", str("auto")}, {"destination_ip", str("auto")}, {"source_port", str("auto")}, {"destination_port", str("auto")}, {"rtp_enabled", flag(true)}});
             } else {
-                e.staged.params = {{"source_ip", V::null()}, {"multicast_ip", V::null()}, {"interface_ip", str("auto")}, {"destination_port", str("auto")}, {"rtp_enabled", flag(true)}};
+                e.staged.params.assign(interfaces_.size(), {{"source_ip", V::null()}, {"multicast_ip", V::null()}, {"interface_ip", str("auto")}, {"destination_port", str("auto")}, {"rtp_enabled", flag(true)}});
             }
             const Settings fresh = e.staged;
             const auto* all = saved_.find("connections");
             if (const auto* was = all ? all->find(e.key) : nullptr; was && (!e.sender || was->string("configured") == configured)) try {
                 e.staged.master_enable = was->find("master_enable")->as_bool();
                 e.staged.peer = was->string("peer");
-                for (auto& [k, v] : e.staged.params)
-                    if (const auto* x = was->find("params")->find(k)) v = *x;
+                // A path that is new since then has nothing to listen to yet.
+                const auto& legs = was->find("params")->as_array();
+                for (std::size_t p = 0; p < e.staged.params.size(); ++p)
+                    for (auto& [k, v] : e.staged.params[p]) {
+                        if (p >= legs.size()) { if (!e.sender && k == "rtp_enabled") v = flag(false); }
+                        else if (const auto* x = legs[p].find(k)) v = *x;
+                    }
                 e.staged.file = was->string("file");
                 e.staged.file_type = was->string("file_type");
                 // The machine may have another address by now.
-                e.staged.params[e.sender ? "source_ip" : "interface_ip"] = str("auto");
+                for (auto& leg : e.staged.params) leg[e.sender ? "source_ip" : "interface_ip"] = str("auto");
             } catch (const std::exception&) { e.staged = fresh; }
             try {
                 activate(e, "activate_immediate", std::nullopt, "");
@@ -541,17 +619,23 @@ Response Node::bulk(bool senders, const Request& q) {
 // --- IS-05: staging and activation
 
 V Node::settings_json(const End& e, const Settings& s, const Activation& a) const {
-    M m{{"master_enable", flag(s.master_enable)}, {e.sender ? "receiver_id" : "sender_id", str_or_null(s.peer)}, {"transport_params", arr({obj(s.params)})},
+    A legs;
+    for (const auto& p : s.params) legs.push_back(obj(p));
+    M m{{"master_enable", flag(s.master_enable)}, {e.sender ? "receiver_id" : "sender_id", str_or_null(s.peer)}, {"transport_params", arr(std::move(legs))},
         {"activation", obj({{"mode", str_or_null(a.mode)}, {"requested_time", str_or_null(a.requested)}, {"activation_time", str_or_null(a.time)}})}};
     if (!e.sender) m["transport_file"] = obj({{"data", str_or_null(s.file)}, {"type", str_or_null(s.file_type)}});
     return obj(std::move(m));
 }
 
 V Node::constraints(const End& e) const {
-    M m;
-    for (const auto& [k, v] : e.staged.params) m[k] = obj({});
-    m[e.sender ? "source_ip" : "interface_ip"] = obj({{"enum", arr({str(interface_.ip)})}});
-    return arr({obj(std::move(m))});
+    A legs;
+    for (std::size_t p = 0; p < interfaces_.size(); ++p) {
+        M m;
+        for (const auto& [k, v] : e.staged.params[p]) m[k] = obj({});
+        m[e.sender ? "source_ip" : "interface_ip"] = only({str(interfaces_[p].ip)});
+        legs.push_back(obj(std::move(m)));
+    }
+    return arr(std::move(legs));
 }
 
 // A Receiver's transport file: checked, and its addresses taken into the parameters.
@@ -575,13 +659,19 @@ void Node::take_file(End& e, Settings& s) const {
             is("sampling", "YCbCr-4:2:2");
             is(" depth", "10");
         }
-        if (f.port < 1 || f.port > 65535) throw std::invalid_argument("the SDP has no port");
-        if (!multicast(f.address)) throw std::invalid_argument("the SDP has no multicast address");
-        s.params["multicast_ip"] = str(f.address);
-        s.params["source_ip"] = ipv4(f.source) >= 0 ? str(f.source) : V::null();
-        s.params["destination_port"] = num(f.port);
-        s.params["interface_ip"] = str("auto");
-        s.params["rtp_enabled"] = flag(true);
+        // A file with one path is for the first of two; of a file with two, one that has one takes the first.
+        for (std::size_t p = 0; p < s.params.size(); ++p) {
+            auto& leg = s.params[p];
+            if (p >= f.paths.size()) { leg["rtp_enabled"] = flag(false); continue; }
+            const auto& from = f.paths[p];
+            if (from.port < 1 || from.port > 65535) throw std::invalid_argument("the SDP has no port");
+            if (!multicast(from.address)) throw std::invalid_argument("the SDP has no multicast address");
+            leg["multicast_ip"] = str(from.address);
+            leg["source_ip"] = ipv4(from.source) >= 0 ? str(from.source) : V::null();
+            leg["destination_port"] = num(from.port);
+            leg["interface_ip"] = str("auto");
+            leg["rtp_enabled"] = flag(true);
+        }
         return;
     }
     throw std::invalid_argument(std::string("the SDP has no ") + essence_name(e.essence) + " stream");
@@ -613,9 +703,9 @@ Response Node::patch(End& e, const V& body, const std::string& peer) {
                 s.file_type = type->is_null() ? std::nullopt : std::optional(type->as_string());
                 take_file(e, s);
             } else if (k == "transport_params") {
-                if (!v.is_array() || v.as_array().size() != 1 || !v.as_array()[0].is_object())
-                    throw std::invalid_argument("transport_params must be an array of one object: there is one path");
-                params = &v.as_array()[0];
+                if (!v.is_array() || v.as_array().size() != s.params.size() || !std::all_of(v.as_array().begin(), v.as_array().end(), [](const V& x) { return x.is_object(); }))
+                    throw std::invalid_argument("transport_params must be an array of as many objects as there are paths: " + std::to_string(s.params.size()));
+                params = &v;
             } else if (k == "activation") {
                 const auto* m = v.find("mode");
                 const auto* t = v.find("requested_time");
@@ -638,9 +728,9 @@ Response Node::patch(End& e, const V& body, const std::string& peer) {
         }
         if (e.due && !(activation && !mode)) return error(423, "an activation is scheduled; set activation.mode to null to cancel it");
         // After the transport file, over which they win.
-        if (params)
-            for (const auto& [k, v] : params->as_object()) {
-                if (!s.params.count(k)) throw std::invalid_argument("unknown transport parameter " + k);
+        for (std::size_t p = 0; params && p < s.params.size(); ++p)
+            for (const auto& [k, v] : params->as_array()[p].as_object()) {
+                if (!s.params[p].count(k)) throw std::invalid_argument("unknown transport parameter " + k);
                 const bool text = v.is_string(), automatic = text && v.as_string() == "auto";
                 bool good = false;
                 if (k == "rtp_enabled") good = v.type() == V::Type::Bool;
@@ -648,7 +738,7 @@ Response Node::patch(End& e, const V& body, const std::string& peer) {
                     const double p = v.is_number() ? v.as_number() : -1;
                     good = automatic || (p == static_cast<int>(p) && p >= (k == "source_port" ? 0 : 1) && p <= 65535);
                 } else if (k == (e.sender ? "source_ip" : "interface_ip")) {
-                    good = automatic || (text && v.as_string() == interface_.ip);
+                    good = automatic || (text && v.as_string() == interfaces_[p].ip);
                 } else if (k == "destination_ip") {
                     good = automatic || (text && multicast(v.as_string()));
                 } else if (k == "multicast_ip") {
@@ -657,7 +747,7 @@ Response Node::patch(End& e, const V& body, const std::string& peer) {
                     good = v.is_null() || (text && ipv4(v.as_string()) >= 0);
                 }
                 if (!good) throw std::invalid_argument("transport parameter " + k + " cannot be " + json::dump(v));
-                s.params[k] = v;
+                s.params[p][k] = v;
             }
     } catch (const std::exception& x) {
         return error(400, x.what());
@@ -685,22 +775,33 @@ Response Node::patch(End& e, const V& body, const std::string& peer) {
 
 void Node::activate(End& e, const std::string& mode, const std::optional<std::string>& requested, const std::string& peer) {
     Settings s = e.staged;
-    const auto resolve = [&](const char* k, V to) {
-        if (auto& v = s.params.at(k); v.is_string() && v.as_string() == "auto") v = std::move(to);
-    };
-    if (e.sender) {
-        const auto& c = opt_.senders[e.index];
-        resolve("source_ip", str(interface_.ip));
-        resolve("destination_ip", str(c.group_address));
-        resolve("source_port", num(5004));
-        resolve("destination_port", num(c.port));
-    } else {
-        resolve("interface_ip", str(interface_.ip));
-        resolve("destination_port", num(5004));
-        if (s.master_enable && s.params.at("rtp_enabled").as_bool() && s.params.at("multicast_ip").is_null())
-            throw std::invalid_argument("this receiver has no multicast address to listen to");
+    bool listens = false;
+    for (std::size_t p = 0; p < s.params.size(); ++p) {
+        auto& leg = s.params[p];
+        const auto resolve = [&](const char* k, V to) {
+            if (auto& v = leg.at(k); v.is_string() && v.as_string() == "auto") v = std::move(to);
+        };
+        if (e.sender) {
+            const auto& [group, port] = opt_.senders[e.index].to[p];
+            resolve("source_ip", str(interfaces_[p].ip));
+            resolve("destination_ip", str(group));
+            resolve("source_port", num(5004));
+            resolve("destination_port", num(port));
+        } else {
+            resolve("interface_ip", str(interfaces_[p].ip));
+            resolve("destination_port", num(5004));
+            // A second path without an address is one that is not there.
+            listens = listens || (leg.at("rtp_enabled").as_bool() && !leg.at("multicast_ip").is_null());
+        }
     }
-    const bool other = s.master_enable != e.active.master_enable || (s.master_enable && json::dump(obj(s.params)) != json::dump(obj(e.active.params)));
+    if (!e.sender && s.master_enable && !listens && std::any_of(s.params.begin(), s.params.end(), [](const Params& p) { return p.at("rtp_enabled").as_bool(); }))
+        throw std::invalid_argument("this receiver has no multicast address to listen to");
+    const auto text = [](const std::vector<Params>& all) {
+        std::string t;
+        for (const auto& p : all) t += json::dump(obj(p));
+        return t;
+    };
+    const bool other = s.master_enable != e.active.master_enable || (s.master_enable && text(s.params) != text(e.active.params));
     e.active = std::move(s);
     e.active_when = {mode, requested, stamp(now())};
     e.staged_when = {};
@@ -717,20 +818,92 @@ void Node::activate(End& e, const std::string& mode, const std::optional<std::st
     if (!other || peer.empty()) return;
     std::string what = e.label + (e.sender ? " sends" : " connected");
     if (!e.active.master_enable) what = e.label + (e.sender ? " stopped" : " disconnected");
-    else what += " to " + e.active.params.at(e.sender ? "destination_ip" : "multicast_ip").as_string() + ":" + json::dump(e.active.params.at("destination_port"));
+    else what += " to " + where(e);
     note(what + " (by " + peer + ")");
+}
+
+std::string Node::target(const Params& p) {
+    return p.at("destination_ip").as_string() + ":" + json::dump(p.at("destination_port"));
+}
+
+void Node::set_output(const V* list, const std::string& peer) {
+    std::lock_guard<std::mutex> lk(m_);
+    struct Change { End* e; std::string body; };
+    std::vector<Change> todo;
+    std::vector<std::string> used;
+    if (list && !list->is_array()) throw std::invalid_argument("\"output\" must be a list");
+    std::size_t known = 0;
+    for (auto& e : ends_) {
+        if (!e.sender) continue;
+        const auto& c = opt_.senders[e.index];
+        const V* want = nullptr;
+        if (list)
+            for (const auto& x : list->as_array())
+                if (x.string("kind") == essence_name(e.essence)) want = &x;
+        if (want) ++known;
+        bool on = list ? e.active.master_enable : true;
+        std::vector<std::string> to;
+        for (std::size_t p = 0; p < interfaces_.size(); ++p)
+            to.push_back(list ? (e.active.params[p].at("rtp_enabled").as_bool() ? target(e.active.params[p]) : "") : c.to[p].first + ":" + std::to_string(c.to[p].second));
+        if (want) {
+            const auto *flag_on = want->find("on"), *t = want->find("to");
+            if (!flag_on || flag_on->type() != V::Type::Bool || !t || !t->is_array() || t->as_array().size() != to.size() ||
+                !std::all_of(t->as_array().begin(), t->as_array().end(), [](const V& v) { return v.is_string(); }))
+                throw std::invalid_argument("each stream needs \"on\" and \"to\", an address for each path");
+            on = flag_on->as_bool();
+            for (std::size_t p = 0; p < to.size(); ++p) to[p] = t->as_array()[p].as_string();
+        }
+        A legs;
+        bool any = false;
+        for (std::size_t p = 0; p < to.size(); ++p) {
+            if (to[p].empty()) { legs.push_back(obj({{"rtp_enabled", flag(false)}})); continue; }
+            const auto a = multicast_address(to[p], c.label + ": the address");
+            const std::string full = a.first + ":" + std::to_string(a.second);
+            if (on && std::find(used.begin(), used.end(), full) != used.end()) throw std::invalid_argument(full + " is given twice");
+            if (on) used.push_back(full);
+            any = true;
+            // The config's own stays "auto", so that it follows the config.
+            const bool same = a == c.to[p];
+            legs.push_back(obj({{"rtp_enabled", flag(true)}, {"destination_ip", str(same ? "auto" : a.first)}, {"destination_port", same ? str("auto") : num(a.second)}}));
+        }
+        if (on && !any) throw std::invalid_argument(c.label + " needs an address to be sent to");
+        if (list && !want) continue;
+        if (e.due) throw std::invalid_argument("a controller has a change of " + c.label + " scheduled");
+        todo.push_back({&e, json::dump(obj({{"master_enable", flag(on)}, {"transport_params", arr(std::move(legs))}, {"activation", obj({{"mode", str("activate_immediate")}})}}))});
+    }
+    if (list && known != list->as_array().size()) throw std::invalid_argument("\"output\" names a stream that is not there, or one twice");
+    for (auto& x : todo)
+        if (const auto r = patch(*x.e, json::parse(x.body), peer); r.code != 200)
+            throw std::invalid_argument(json::parse(r.body).string("error").value_or("refused"));
+}
+
+// "233.252.0.1:5004 and 233.252.1.1:5004"; empty: nowhere.
+std::string Node::where(const End& e) {
+    std::string t;
+    if (!e.active.master_enable) return t;
+    for (const auto& p : e.active.params) {
+        const auto& group = p.at(e.sender ? "destination_ip" : "multicast_ip");
+        if (!p.at("rtp_enabled").as_bool() || !group.is_string()) continue;
+        t += (t.empty() ? "" : " and ") + group.as_string() + ":" + json::dump(p.at("destination_port"));
+    }
+    return t;
 }
 
 // Hands the active settings to the port.
 void Node::apply(End& e) {
     if (!e.route) return;
-    const auto& p = e.active.params;
-    if (!e.active.master_enable || !p.at("rtp_enabled").as_bool()) { e.route->set(e.essence, std::nullopt); return; }
-    net::Address a;
-    a.group = p.at(e.sender ? "destination_ip" : "multicast_ip").as_string();
-    a.port = static_cast<int>(p.at("destination_port").as_number());
-    if (p.at("source_ip").is_string()) a.source = p.at("source_ip").as_string();
-    e.route->set(e.essence, std::move(a));
+    net::Stream to;
+    for (std::size_t i = 0; e.active.master_enable && i < e.active.params.size(); ++i) {
+        const auto& p = e.active.params[i];
+        const auto& group = p.at(e.sender ? "destination_ip" : "multicast_ip");
+        if (!p.at("rtp_enabled").as_bool() || !group.is_string()) continue;
+        net::Address a;
+        a.group = group.as_string();
+        a.port = static_cast<int>(p.at("destination_port").as_number());
+        if (p.at("source_ip").is_string()) a.source = p.at("source_ip").as_string();
+        to[i] = std::move(a);
+    }
+    e.route->set(e.essence, std::move(to));
 }
 
 double Node::tick() {
@@ -755,35 +928,42 @@ double Node::tick() {
 
 std::string Node::sdp(const End& e) const {
     const auto& c = opt_.senders[e.index];
-    const auto& p = e.active.params;
-    const std::string from = p.at("source_ip").as_string(), to = p.at("destination_ip").as_string();
-    const bool video = c.essence == net::Essence::Video;
+    const auto& f = c.format;
+    const auto& legs = e.active.params;
+    const bool two = legs.size() > 1;
     std::string session;   // a number of the sender's own
     for (const char d : e.id.substr(0, 8)) session += std::to_string((d <= '9' ? d - '0' : d - 'a' + 10) % 10);
     if (session[0] == '0') session[0] = '1';
-    std::string s = "v=0\r\no=- " + session + " " + std::to_string(e.file_version / 1000000) + " IN IP4 " + from + "\r\ns=" + opt_.label + " " + c.label + "\r\nt=0 0\r\n";
-    const std::string pt = video ? "96" : "97";
-    s += "m=" + std::string(essence_name(c.essence)) + " " + json::dump(p.at("destination_port")) + " RTP/AVP " + pt + "\r\n";
-    s += "c=IN IP4 " + to + "/64\r\na=source-filter: incl IN IP4 " + to + " " + from + "\r\n";
-    if (video) {
-        s += "a=rtpmap:96 raw/90000\r\na=fmtp:96 sampling=YCbCr-4:2:2; width=" + std::to_string(c.width) + "; height=" + std::to_string(c.height) +
-             "; exactframerate=" + std::to_string(c.fps_num) + (c.fps_den != 1 ? "/" + std::to_string(c.fps_den) : "") + (c.interlaced ? "; interlace" : "") +
-             "; depth=10; TCS=SDR; colorimetry=BT709; PM=" + c.packing + "; SSN=ST2110-20:2017; TP=" + c.sender_type + "\r\n";
-    } else {
-        char b[96];
-        std::snprintf(b, sizeof b, "a=rtpmap:97 L24/48000/%d\r\na=fmtp:97 channel-order=SMPTE2110.(U%02d)\r\na=ptime:%g\r\n", c.channels, c.channels, c.ptime_ms);
-        s += b;
+    std::string s = "v=0\r\no=- " + session + " " + std::to_string(e.file_version / 1000000) + " IN IP4 " + legs[0].at("source_ip").as_string() + "\r\ns=" + c.label + "\r\nt=0 0\r\n";
+    if (two) s += "a=group:DUP primary secondary\r\n";
+    const std::string rate = std::to_string(f.fps_num) + (f.fps_den != 1 ? "/" + std::to_string(f.fps_den) : "");
+    const auto upper = [](std::string t) {
+        for (auto& ch : t) ch = static_cast<char>(ch >= 'a' && ch <= 'f' ? ch - 'a' + 'A' : ch);
+        return t;
+    };
+    for (std::size_t i = 0; i < legs.size(); ++i) {
+        const auto& p = legs[i];
+        const std::string from = p.at("source_ip").as_string(), to = p.at("destination_ip").as_string();
+        const char* const pt = c.essence == net::Essence::Video ? "96" : c.essence == net::Essence::Audio ? "97" : "100";
+        s += std::string("m=") + (c.essence == net::Essence::Audio ? "audio" : "video") + " " + json::dump(p.at("destination_port")) + " RTP/AVP " + pt + "\r\n";
+        s += "c=IN IP4 " + to + "/64\r\na=source-filter: incl IN IP4 " + to + " " + from + "\r\n";
+        if (c.essence == net::Essence::Video) {
+            s += "a=rtpmap:96 raw/90000\r\na=fmtp:96 sampling=YCbCr-4:2:2; width=" + std::to_string(f.width) + "; height=" + std::to_string(f.height) +
+                 "; exactframerate=" + rate + (f.interlaced ? "; interlace" : "") +
+                 "; depth=10; TCS=SDR; colorimetry=BT709; PM=" + c.packing + "; SSN=ST2110-20:2017; TP=" + c.sender_type + "\r\n";
+        } else if (c.essence == net::Essence::Audio) {
+            char b[96];
+            std::snprintf(b, sizeof b, "a=rtpmap:97 L24/48000/%d\r\na=fmtp:97 channel-order=SMPTE2110.(U%02d)\r\na=ptime:%g\r\n", c.channels, c.channels, c.ptime_ms);
+            s += b;
+        } else {
+            s += "a=rtpmap:100 smpte291/90000\r\na=fmtp:100 DID_SDID={0x60,0x60}; VPID_Code=" + std::to_string(vpid_code(f)) + "; SSN=ST2110-40:2018; exactframerate=" + rate + "\r\n";
+        }
+        if (clock_) s += "a=ts-refclk:ptp=IEEE1588-2008:" + upper(clock_->grandmaster) + ":" + std::to_string(clock_->domain) + "\r\n";
+        else s += "a=ts-refclk:localmac=" + upper(interfaces_[i].mac) + "\r\n";
+        s += "a=mediaclk:direct=0\r\n";
+        if (two) s += i ? "a=mid:secondary\r\n" : "a=mid:primary\r\n";
     }
-    if (clock_) {
-        std::string gm = clock_->grandmaster;
-        for (auto& ch : gm) ch = static_cast<char>(ch >= 'a' && ch <= 'f' ? ch - 'a' + 'A' : ch);
-        s += "a=ts-refclk:ptp=IEEE1588-2008:" + gm + ":" + std::to_string(clock_->domain) + "\r\n";
-    } else {
-        std::string mac = interface_.mac;
-        for (auto& ch : mac) ch = static_cast<char>(ch >= 'a' && ch <= 'f' ? ch - 'a' + 'A' : ch);
-        s += "a=ts-refclk:localmac=" + mac + "\r\n";
-    }
-    return s + "a=mediaclk:direct=0\r\n";
+    return s;
 }
 
 // --- the registry
@@ -824,6 +1004,55 @@ bool Node::wait(double until, unsigned generation, std::optional<std::int64_t> s
     return false;
 }
 
+std::optional<System> Node::system() const {
+    std::lock_guard<std::mutex> lk(m_);
+    return system_;
+}
+
+// IS-09: asked of each server in turn, once; again later, less and less often, until one answers.
+void Node::ask_system() {
+    if (opt_.systems.empty() || now_s() < system_at_) return;
+    std::string why;
+    for (const auto& base : opt_.systems) {
+        const auto a = request("GET", base, "/x-nmos/system/v1.0/global", nullptr, opt_.timeout_s, &stop_);
+        if (stop_) return;
+        if (a.code != 200) { why = base + ": " + words(a); continue; }
+        try {
+            const auto v = json::parse(a.body);
+            const auto number = [&](const char* group, const char* key, int lo, int hi) {
+                const auto* g = v.find(group);
+                const auto x = g ? g->number(key) : std::nullopt;
+                if (!x || *x != std::floor(*x) || *x < lo || *x > hi) throw std::invalid_argument(std::string(group) + "." + key + " is missing or out of range");
+                return static_cast<int>(*x);
+            };
+            System s;
+            s.id = v.string("id").value_or("");
+            s.version = v.string("version").value_or("");
+            s.label = v.string("label").value_or("");
+            s.heartbeat_s = number("is04", "heartbeat_interval", 1, 1000);
+            s.ptp_domain = number("ptp", "domain_number", 0, 127);
+            s.announce_receipt_timeout = number("ptp", "announce_receipt_timeout", 2, 10);
+            std::string say = "the plant's system server " + base + (s.label.empty() ? "" : " (" + s.label + ")") + ": heartbeats every " + std::to_string(s.heartbeat_s) + " s, PTP domain " + std::to_string(s.ptp_domain);
+            std::lock_guard<std::mutex> lk(m_);
+            const std::string seen = s.id + " " + s.version;
+            if (!system_seen_.empty() && system_seen_ != seen) say += "; its settings changed since VALID last asked";
+            system_seen_ = seen;
+            system_ = std::move(s);
+            system_error_.clear();
+            system_at_ = now_s() + 1e12;   // until the next start
+            save_state();
+            note(say);
+            if (clock_ && clock_->domain != system_->ptp_domain) note("PTP runs in domain " + std::to_string(clock_->domain) + ", not in that one");
+            return;
+        } catch (const std::exception& x) { why = base + ": " + x.what(); }
+    }
+    std::lock_guard<std::mutex> lk(m_);
+    if (system_error_ != why) note("the plant's system server does not answer: " + why);
+    system_error_ = why;
+    system_at_ = now_s() + system_backoff_;
+    system_backoff_ = std::min(2 * system_backoff_, 60.0);
+}
+
 void Node::unregister() {
     if (registered_.empty() || registered_at_.empty()) return;
     std::vector<std::pair<std::string, std::string>> all;
@@ -844,6 +1073,7 @@ void Node::registry_loop() {
     std::size_t at = 0, failed = 0;
     unsigned seen = 0;
     while (!stop_) {
+        ask_system();
         std::vector<std::string> list;
         unsigned generation;
         {
@@ -867,7 +1097,7 @@ void Node::registry_loop() {
         }
         if (list.empty()) {
             set_state("off");
-            wait(now_s() + 3600, generation);
+            wait(std::min(now_s() + 3600, opt_.systems.empty() ? 1e18 : system_at_), generation);
             continue;
         }
         const auto how = session(list[at], generation);
@@ -952,9 +1182,11 @@ Node::Outcome Node::session(const std::string& base, unsigned generation) {
     double beat = 0;                // when the next heartbeat is due: at once after a change of registry
     bool cleared = false;           // an old registration of ours was removed
     for (;;) {
+        ask_system();
         if (left()) return Outcome::Left;
+        const double heartbeat_s = [&] { std::lock_guard<std::mutex> lk(m_); return system_ ? system_->heartbeat_s : opt_.heartbeat_s; }();
         Resource r;                 // the next to send
-        double next = now_s() + 3600;
+        double next = std::min(now_s() + 3600, opt_.systems.empty() ? 1e18 : system_at_);
         std::int64_t seen;
         std::string node, check;    // check: a refused resource to look into
         std::vector<std::pair<std::string, std::string>> refers;
@@ -983,7 +1215,7 @@ Node::Outcome Node::session(const std::string& base, unsigned generation) {
             const auto a = send("POST", root + "/health/nodes/" + node, nullptr, "");
             if (a.code == 404) { dropped("it no longer knows this device"); continue; }
             if (a.code != 200) return trouble(words(a));
-            beat = now_s() + opt_.heartbeat_s;
+            beat = now_s() + heartbeat_s;
             registered_at_ = base;
             continue;
         }
@@ -1031,7 +1263,7 @@ Node::Outcome Node::session(const std::string& base, unsigned generation) {
                     if (!d.code || d.code >= 500) return trouble(words(d));
                     continue;
                 }
-                beat = now_s() + opt_.heartbeat_s;
+                beat = now_s() + heartbeat_s;
             }
             registered_[r.id] = r.version;
             std::lock_guard<std::mutex> lk(m_);
@@ -1076,17 +1308,28 @@ std::string Node::status_json() const {
         if (const auto no = refused_.find(r.id); no != refused_.end())
             refused.push_back(obj({{"type", str(r.type)}, {"label", r.data.at("label")}, {"why", str(no->second.why)}, {"final", flag(no->second.tries >= kTries)}}));
     for (const auto& e : ends_) {
-        const auto& p = e.active.params;
-        const bool on = e.active.master_enable && p.at("rtp_enabled").as_bool();
-        ends.push_back(obj({{"label", str(e.label)}, {"sender", flag(e.sender)}, {"kind", str(essence_name(e.essence))}, {"active", flag(on)},
-                            {"address", on ? str(p.at(e.sender ? "destination_ip" : "multicast_ip").as_string() + ":" + json::dump(p.at("destination_port"))) : V::null()},
-                            {"source", on ? p.at("source_ip") : V::null()}, {"scheduled", flag(e.due.has_value())}}));
+        const auto to = where(e);
+        M x{{"label", str(e.label)}, {"sender", flag(e.sender)}, {"kind", str(essence_name(e.essence))}, {"active", flag(!to.empty())},
+            {"address", to.empty() ? V::null() : str(to)}, {"scheduled", flag(e.due.has_value())}};
+        if (e.sender) {   // by path; "": not sent on it
+            A now, first;
+            for (const auto& p : e.active.params) now.push_back(str(p.at("rtp_enabled").as_bool() ? target(p) : ""));
+            for (const auto& [group, port] : opt_.senders[e.index].to) first.push_back(str(group + ":" + std::to_string(port)));
+            x["on"] = flag(e.active.master_enable);
+            x["to"] = arr(std::move(now));
+            x["configured_to"] = arr(std::move(first));
+        }
+        ends.push_back(obj(std::move(x)));
     }
+    V system = V::null();
+    if (!opt_.systems.empty())
+        system = system_ ? obj({{"label", str(system_->label)}, {"heartbeat_s", num(system_->heartbeat_s)}, {"ptp_domain", num(system_->ptp_domain)}, {"announce_receipt_timeout", num(system_->announce_receipt_timeout)}})
+                         : obj({{"error", str(system_error_)}});
     for (const auto& u : opt_.registries) configured.push_back(str(u));
     for (const auto& l : log_) log.push_back(str(l));
     return json::dump(obj({{"enabled", flag(true)}, {"state", str(state_)}, {"error", str(error_)}, {"registry", str(url_)}, {"api", str(api_)},
                            {"seconds", since_ns_ ? num(std::floor(static_cast<double>(now() - since_ns_) * 1e-9)) : V::null()}, {"drops", num(static_cast<double>(drops_))},
-                           {"set_on_page", flag(page_registry_.has_value())}, {"configured", arr(configured)}, {"address", str(address_)}, {"port", num(server_.port())},
+                           {"system", system}, {"paths", num(static_cast<double>(interfaces_.size()))}, {"set_on_page", flag(page_registry_.has_value())}, {"configured", arr(configured)}, {"address", str(address_)}, {"port", num(server_.port())},
                            {"refused", arr(refused)}, {"connections", arr(ends)}, {"log", arr(log)}}));
 }
 

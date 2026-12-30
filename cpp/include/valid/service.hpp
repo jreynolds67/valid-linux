@@ -46,8 +46,10 @@
 // connected to: an input that never was connected hears nothing. "registry"
 // may be a list, best first; output_video and output_audio are the multicast
 // addresses the output sends to until a controller gives others. Also:
-// "port" (3212), "host", "address", "interface", "label", "state_file"
-// (nmos_state.json).
+// "port" (3212), "host", "address", "label", "state_file"
+// (nmos_state.json), "output_ancillary" (the timecode), "system" (IS-09), and
+// "interface": two of them are red and blue (ST 2022-7), and then each output_
+// setting is a list of two.
 //
 // "mode" AUTO (default) runs the VALID reader and the MatchBox Glass reader
 // (glass.hpp: a phone held in front of a camera) on the same input and

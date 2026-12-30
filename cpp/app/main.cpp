@@ -162,12 +162,13 @@ int cmd_run(int argc, char** argv) {
             return leave(std::string("nmos: ") + e.what());
         }
         std::fprintf(stderr, "valid run: NMOS node on port %d\n", node->port());
-        if (web) web->set_nmos([&node] { return node->status_json(); }, [&node](const std::optional<std::string>& r) { node->set_registry(r); });
+        if (web) web->set_nmos({[&node] { return node->status_json(); }, [&node](const std::optional<std::string>& r) { node->set_registry(r); },
+                                [&node](const json::Value* list, const std::string& peer) { node->set_output(list, peer); }});
     }
     // The page's server must not ask a node that is gone.
     struct Unhook {
         web::Server* web;
-        ~Unhook() { if (web) web->set_nmos(nullptr, nullptr); }
+        ~Unhook() { if (web) web->set_nmos({}); }
     } const unhook{node ? web.get() : nullptr};
     // Generator out (spec 15.3) first, so a loop through the network has signal on the wire when capture starts. Declared before
     // the inputs, so capture stops first.
