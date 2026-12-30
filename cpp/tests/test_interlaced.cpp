@@ -17,7 +17,7 @@
 #include "valid/decklink/capture.hpp"
 #include "valid/decklink/mock.hpp"
 #include "valid/decklink/playout.hpp"
-#include "valid/decklink/v210.hpp"
+#include "valid/playout/v210.hpp"
 #include "valid/gen/file_output.hpp"
 #include "valid/gen/loopback.hpp"
 #include "valid/live.hpp"
@@ -84,7 +84,7 @@ static void test_program(const std::string& fmt) {
     std::vector<std::uint8_t> want(size_t(rb) * H), got;
     int bad = 0;
     for (int k = 0; k < cfg.format.frames_per_cycle + cfg.lead_in_frames; k += (k > 26 && k < 34) ? 1 : 5) {
-        decklink::pack_rows(g.video_frame(k), 0, H, want.data(), rb);
+        playout::pack_rows(g.video_frame(k), 0, H, want.data(), rb);
         decklink::GeneratorOutput::frame_bytes(*p, k, got);
         bad += got != want;
     }
@@ -101,10 +101,10 @@ static void test_unpack() {
     for (auto& v : f.cr) v = std::uint16_t(64 + rng() % 897);
     const long rb = decklink::v210_row_bytes(w);
     std::vector<std::uint8_t> buf(size_t(rb) * h), whole(size_t(w) * h), one(whole.size());
-    decklink::pack_rows(f, 0, h, buf.data(), rb);
-    decklink::unpack_luma8(buf.data(), rb, w, h, whole.data());
+    playout::pack_rows(f, 0, h, buf.data(), rb);
+    playout::unpack_luma8(buf.data(), rb, w, h, whole.data());
     for (const int field : {0, 1}) {
-        decklink::unpack_luma8(buf.data(), rb, w, h, one.data(), field);
+        playout::unpack_luma8(buf.data(), rb, w, h, one.data(), field);
         int bad = 0;
         for (int y = 0; y < h; ++y)
             for (int x = 0; x < w; ++x) {
@@ -115,7 +115,7 @@ static void test_unpack() {
         CHECK(bad == 0);
         // Chroma: this field's line of each pair.
         std::vector<std::uint8_t> cb(size_t(w) / 2 * h / 2), cr(cb.size());
-        decklink::unpack_chroma420_8(buf.data(), rb, w, h, cb.data(), cr.data(), field);
+        playout::unpack_chroma420_8(buf.data(), rb, w, h, cb.data(), cr.data(), field);
         for (int cy = 0; cy < h / 2; ++cy)
             for (int cx = 0; cx < w / 2; ++cx) {
                 bad += cb[size_t(cy) * w / 2 + cx] != gen::full8_from_c10_pair(2u * f.Cb(cx, 2 * cy + field));

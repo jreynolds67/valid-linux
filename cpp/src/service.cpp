@@ -567,7 +567,7 @@ std::unique_ptr<source::Source> open_source(const Config& cfg, const std::atomic
     return open_source(cfg.inputs.front(), stop);
 }
 
-std::unique_ptr<decklink::GeneratorOutput> open_output(const Config& cfg) {
+std::unique_ptr<playout::GeneratorOutput> open_output(const Config& cfg) {
     timecode::set_process_jam(cfg.timecode_jam_min);
     if (!cfg.output_enabled) return nullptr;
     decklink::PlayoutOptions o;
@@ -930,12 +930,12 @@ private:
 }  // namespace
 
 Summary run(const Config& cfg, source::Source& src, const std::vector<std::ostream*>& out,
-            const std::atomic<bool>& stop, web::Server* web, const decklink::GeneratorOutput* output) {
+            const std::atomic<bool>& stop, web::Server* web, const playout::GeneratorOutput* output) {
     return run(cfg, std::vector<source::Source*>{&src}, out, stop, web, output);
 }
 
 Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const std::vector<std::ostream*>& out,
-            const std::atomic<bool>& stop, web::Server* web, const decklink::GeneratorOutput* output) {
+            const std::atomic<bool>& stop, web::Server* web, const playout::GeneratorOutput* output) {
     Summary sum;
     if (srcs.empty()) throw std::invalid_argument("service::run: no input");
     const bool multi = srcs.size() > 1;
@@ -1643,7 +1643,7 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
 
     // Generator out health (spec 15.3: an underrun is a fault), polled on
     // the wall clock.
-    decklink::GeneratorOutput::Stats out_seen;
+    playout::GeneratorOutput::Stats out_seen;
     auto next_out_check = std::chrono::steady_clock::now(), next_slow_log = next_out_check;
     long long slow_logged = 0;
     auto check_output = [&] {

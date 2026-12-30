@@ -18,6 +18,7 @@
 #pragma once
 
 #include "valid/decklink/timed_send.hpp"
+#include "valid/playout/output.hpp"
 #include "valid/st2110.hpp"
 #include "valid/timecode.hpp"
 
@@ -31,24 +32,17 @@
 
 namespace valid::decklink {
 
-struct CardError : std::runtime_error {
-    using std::runtime_error::runtime_error;
-};
-
-// Display modes the appliance uses. Names match gen::VideoFormat names.
-struct Mode {
-    std::string name;      // "1080p59.94"
-    int width = 0, height = 0;
-    int fps_num = 0, fps_den = 1;   // frames, also when interlaced
-    bool progressive = true;        // false: two fields a frame, upper first
-    double fps() const { return double(fps_num) / fps_den; }
-};
-
-const std::vector<Mode>& modes();
-// Throws CardError listing the supported names.
-Mode find_mode(const std::string& name);
-// Nullptr if no supported mode matches.
-const Mode* match_mode(int width, int height, int fps_num, int fps_den, bool progressive);
+using CardError = playout::OutputError;
+using playout::Mode;
+using playout::modes;
+using playout::find_mode;
+using playout::match_mode;
+using playout::SendStats;
+using playout::SendMode;
+using playout::Completion;
+using playout::CompletionFn;
+using playout::Output;
+using playout::v210_row_bytes;
 
 struct DeviceInfo {
     std::string id;            // what open_card() accepts: "mock" or an index
@@ -162,57 +156,6 @@ public:
 // Measured on the DeckLink IP HD Optical: 2.1 s, every time.
 constexpr double kSoundBackS = 3.0;
 
-// How pictures reach the card. Auto: at a chosen moment of the frame
-// (timed_send.hpp) on an ST 2110 card, else by the driver's scheduled
-// playback. Timed: CardError in a format whose moment is not known.
-enum class SendMode { Auto, Scheduled, Timed };
-
-enum class Completion { Displayed, Late, Dropped, Flushed };
-using CompletionFn = std::function<void(std::int64_t k, Completion c, std::optional<std::uint32_t> rtp90k)>;
-
-class Output {
-public:
-    virtual ~Output() = default;
-    // Before enable(). A card without a choice ignores it.
-    virtual void set_send_mode(SendMode m) { (void)m; }
-    // Fewest frames that must be scheduled ahead, once enabled.
-    virtual int min_preroll() const { return 1; }
-    virtual SendStats send_stats() { return {}; }
-    // Throws CardError if refused.
-    virtual void enable(const Mode& mode, int audio_channels) = 0;
-    // Once enabled: switches on this output's picture and sound streams, which
-    // an ST 2110 card has off after a restart of Windows, taking pictures and
-    // saying nothing (docs/FINDINGS.md 6.23). False: the card refused.
-    virtual bool switch_on() { return true; }
-    // Copies one v210 frame into the schedule, to be displayed at stream time
-    // k frame durations, with this timecode if any. Throws CardError if the
-    // card refuses the frame; one that refuses the timecode sends it without.
-    virtual void schedule_frame(const std::uint8_t* v210, long row_bytes, std::int64_t k,
-                                const timecode::Timecode* tc = nullptr) = 0;
-    // Once enabled: whether timecode is to leave the card. An ST 2110 card has
-    // a stream of its own for it (ancillary data, ST 2110-40), which is only
-    // touched here. The card keeps it as it was over a restart of VALID, and
-    // cannot be asked, so it is told at every start. False: the card cannot send it, or refused.
-    virtual bool send_timecode(bool on) { return !on; }
-    // Copies `frames` interleaved samples into the schedule at stream sample
-    // `first_sample`. The audio and video stream clocks are one clock: sample
-    // s plays at s / sample_rate seconds, frame k at k / fps.
-    virtual void schedule_audio(const std::int32_t* samples, long frames, std::int64_t first_sample) = 0;
-    // Starts scheduled playback at frame `first_frame` (after pre-roll).
-    virtual void start(std::int64_t first_frame) = 0;
-    virtual void stop() = 0;
-    virtual std::uint32_t buffered_frames() = 0;
-    // Where playback is now on the stream clock, in seconds (frame k starts
-    // at k / fps); nullopt before it starts or when the card does not say.
-    virtual std::optional<double> stream_time_s() { return std::nullopt; }
-    // Called on the card's thread as each scheduled frame leaves the queue.
-    // rtp90k: on an ST 2110 card, the frame's output RTP timestamp (a
-    // rolling 90 kHz count of PTP time at the start of the frame, see
-    // utc::rtp90k_to_utc_ns); nullopt on SDI or when the card gives none, as
-    // the DeckLink IP HD Optical does.
-    virtual void on_completion(CompletionFn cb) = 0;
-};
-
 // One DeckLink sub-device (a card exposes each stream it can run as one).
 class Card {
 public:
@@ -234,8 +177,5 @@ std::vector<DeviceInfo> list_devices(std::string* why = nullptr);
 // "mock", a device index from list_devices ("0", "1", ...) or a substring of
 // a device's display name. Throws CardError naming what is available.
 std::shared_ptr<Card> open_card(const std::string& device);
-
-// v210 row size for a width (48-pixel blocks of 128 bytes).
-inline long v210_row_bytes(int width) { return long((width + 47) / 48) * 128; }
 
 }  // namespace valid::decklink

@@ -10,7 +10,7 @@
 //     profile; then 1080p59.94 without it, which arrives cropped: the page is
 //     told, nothing is timed, and it ends when the picture fits again.
 #include "valid/decklink/capture.hpp"
-#include "valid/decklink/v210.hpp"
+#include "valid/playout/v210.hpp"
 #include "valid/gen/loopback.hpp"
 #include "valid/json.hpp"
 #include "valid/raster_check.hpp"

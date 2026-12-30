@@ -146,17 +146,21 @@ endif()
 add_library(valid_st2110 src/st2110.cpp)
 target_include_directories(valid_st2110 PUBLIC include)
 
+# The generator's output (spec 15.3), whatever sends it.
+add_library(valid_playout src/playout/output.cpp src/playout/v210.cpp src/playout/generator_output.cpp)
+target_include_directories(valid_playout PUBLIC include)
+target_link_libraries(valid_playout PUBLIC valid_gen valid_utc Threads::Threads)
+
 option(VALID_DECKLINK "Build the Blackmagic DeckLink SDK binding" ${_valid_decklink_default})
 add_library(valid_decklink
   src/decklink/card.cpp
-  src/decklink/v210.cpp
   src/decklink/mock.cpp
   src/decklink/capture.cpp
   src/decklink/playout.cpp
   src/decklink/timed_send.cpp
 )
 target_include_directories(valid_decklink PUBLIC include)
-target_link_libraries(valid_decklink PUBLIC valid_gen valid_transport valid_st2110 Threads::Threads)
+target_link_libraries(valid_decklink PUBLIC valid_playout valid_gen valid_transport valid_st2110 Threads::Threads)
 if(VALID_DECKLINK)
   set(_dl "${CMAKE_CURRENT_SOURCE_DIR}/third_party/decklink")
   target_sources(valid_decklink PRIVATE src/decklink/sdk_card.cpp)

@@ -1,6 +1,6 @@
 #include "valid/decklink/capture.hpp"
 
-#include "valid/decklink/v210.hpp"
+#include "valid/playout/v210.hpp"
 #include "valid/utc.hpp"
 
 #include <algorithm>
@@ -614,7 +614,7 @@ std::optional<st2110::CardReport> DeckLinkSource::ip_report() const {
 source::Unit DeckLinkSource::picture(int field) {
     source::Unit u;
     const int only = mode_.progressive ? -1 : field;
-    unpack_luma8(current_.v210.data(), current_.row_bytes, mode_.width, mode_.height, luma_.data(), only);
+    playout::unpack_luma8(current_.v210.data(), current_.row_bytes, mode_.width, mode_.height, luma_.data(), only);
     u.kind = source::Unit::Kind::Frame;
     u.t_s = current_.base_s + double(current_.time) / double(current_.timescale);
     u.host_ns = current_.host_ns;
@@ -627,7 +627,7 @@ source::Unit DeckLinkSource::picture(int field) {
     if (want_color()) {
         const int cw = mode_.width / 2, ch = (mode_.height + 1) / 2;
         chroma_.resize(2 * std::size_t(cw) * std::size_t(ch));
-        unpack_chroma420_8(current_.v210.data(), current_.row_bytes, mode_.width, mode_.height, chroma_.data(),
+        playout::unpack_chroma420_8(current_.v210.data(), current_.row_bytes, mode_.width, mode_.height, chroma_.data(),
                            chroma_.data() + std::size_t(cw) * std::size_t(ch), only);
         u.frame.cb = chroma_.data();
         u.frame.cr = chroma_.data() + std::size_t(cw) * std::size_t(ch);

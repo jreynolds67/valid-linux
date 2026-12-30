@@ -148,7 +148,7 @@ int cmd_run(int argc, char** argv) {
     // Generator out (spec 15.3) first, so a loop through the card (or the
     // mock) has signal on the wire when capture starts. Declared before
     // the inputs, so capture stops first.
-    std::unique_ptr<decklink::GeneratorOutput> output;
+    std::unique_ptr<playout::GeneratorOutput> output;
     try {
         output = service::open_output(cfg);
     } catch (const std::exception& e) {

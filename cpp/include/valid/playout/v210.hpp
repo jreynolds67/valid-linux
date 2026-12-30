@@ -7,7 +7,7 @@
 
 #include <cstdint>
 
-namespace valid::decklink {
+namespace valid::playout {
 
 // Narrow-range 10-bit luma to the full-range 8-bit luma every source hands
 // the reader. Identical to the in-app loopback's conversion and to
@@ -44,4 +44,4 @@ void unpack_chroma420_8(const std::uint8_t* v210, long row_bytes, int width, int
 // 10-bit planes from a v210 frame (for tests and the recorder).
 gen::Frame unpack(const std::uint8_t* v210, long row_bytes, int width, int height);
 
-}  // namespace valid::decklink
+}  // namespace valid::playout
