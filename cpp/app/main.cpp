@@ -138,34 +138,13 @@ int cmd_run(int argc, char** argv) {
         web->set_status(st.str());
         web->publish("status", st.str());
     };
-    // One countdown through the whole start; the service takes it over.
-    const double after_open_s = cfg.startup_reopen_s > 0 ? service::kOpenCardS + cfg.startup_reopen_s + service::kLaunchReadingsS : 0;
-    // steady_clock counts from the PC start on Windows and Linux.
-    for (int last = 0; !g_stop;) {
-        const double up_s = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-        if (up_s >= cfg.startup_boot_wait_s) break;
-        const int left = static_cast<int>(std::ceil(cfg.startup_boot_wait_s - up_s));
-        if (left != last) {
-            if (last == 0) {
-                const std::string msg = "the PC has just started: opening the card in " + std::to_string(left) + " s";
-                json::Object o;
-                o.add("t", service::utc_now()).add("type", "event").add("text", msg);
-                for (auto* os : out) { *os << o.str() << '\n'; os->flush(); }
-                std::fprintf(stderr, "valid run: %s\n", msg.c_str());
-            }
-            show("booting", service::ready_in(left + after_open_s));
-            last = left;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-    if (g_stop) return service::kOk;
     // A DeckLink input that is missing or busy (a card not yet up after
     // boot, another app holding it) is retried every few seconds rather
     // than ending the service; the web UI shows NO_INPUT with the reason.
     // Any other input that cannot open is a configuration error.
     bool retry_input = false;
     for (const auto& in : cfg.inputs) retry_input = retry_input || in.type == "decklink";
-    if (retry_input || cfg.output_enabled) show("booting", after_open_s > 0 ? service::ready_in(after_open_s) : "Opening the card");
+    if (retry_input || cfg.output_enabled) show("booting", "Opening the card");
     // Generator out (spec 15.3) first, so a loop through the card (or the
     // mock) has signal on the wire when capture starts. Declared before
     // the inputs, so capture stops first.

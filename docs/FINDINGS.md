@@ -804,6 +804,9 @@ start covers it.
 
 ## 6.10 DeckLink IP HD Optical: sound out of place from the launch (2026-12-24)
 
+*This version of VALID, for Linux, opens its inputs at once and does not reopen
+them a minute after the launch or when the output was held up (6.8).*
+
 Twice in one day the loop read a wrong value, LOCKED on all 16 channels, from
 the first reading on. The card reported nothing either time.
 

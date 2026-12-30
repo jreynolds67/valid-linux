@@ -159,16 +159,10 @@ struct Config {
     decklink::SendMode output_send = decklink::SendMode::Auto;
     gen::GeneratorConfig output_generator;
 
-    // "startup": a DeckLink opened while the PC is still starting can put
-    // sound out of place without a sign of it (docs/FINDINGS.md 6.10). The card
-    // is left alone until the PC has been up for boot_wait_s, and its inputs
-    // are reopened once, reopen_s after the launch. 0 turns either off; the
-    // mock card needs neither.
-    // What each input was last connected to is kept in routes_file (default
+    // "startup": what each input was last connected to is kept in routes_file (default
     // input_routes.json next to the config; "" turns it off), and connected
     // again if the card has nothing connected when it is opened: a DeckLink IP
     // forgets it when Windows restarts (docs/FINDINGS.md 6.23).
-    double startup_boot_wait_s = 0, startup_reopen_s = 0;
 
     std::string mode = "AUTO";  // "AUTO" | "VALID" | "GLASS"
     double glass_distance_m = 0, glass_shutter_fraction = 0.5;
@@ -239,12 +233,6 @@ Summary run(const Config& cfg, source::Source& src, const std::vector<std::ostre
 
 // "2026-12-06T14:22:01.123Z"
 std::string utc_now();
-
-// The booting screen's one line: "Ready in 1:20", or "Almost ready" from 0 on.
-std::string ready_in(double seconds);
-// Usual times, measured on the DeckLink IP HD Optical: opening the card, and
-// from the reopen after the launch until its readings are back.
-constexpr double kOpenCardS = 6.0, kLaunchReadingsS = 17.0;
 
 inline constexpr const char* kVersion = "0.5.0";
 
