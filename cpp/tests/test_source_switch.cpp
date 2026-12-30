@@ -1,5 +1,6 @@
 // Input 2 is routed from our output to a source without a QR code and back,
-// with two seconds without a signal at each switch. Nothing read from one source may be shown for the next.
+// with two seconds without a signal at each switch. Nothing read from one
+// source may be shown for the next.
 //
 //   test_source_switch <profiles dir>
 #include "sim_loop.hpp"
@@ -13,6 +14,7 @@
 #include <cstdio>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -42,6 +44,8 @@ public:
     const char* source_class() const override { return "st2110"; }
     source::Unit next() override {
         for (;;) {
+            if (due_)
+                if (auto o = other_due()) return *o;
             source::Unit u = in_->next();   // read all the time, so that it does not fall behind
             if (u.kind == source::Unit::Kind::End) return u;
             if (first_s_ < 0) first_s_ = u.t_s;
@@ -50,6 +54,8 @@ public:
                            : t < kFirstS + 2 * kGapS + kOtherS ? 3 : 4;
             if (part != part_) {
                 part_ = part;
+                held_.reset();
+                due_ = false;
                 source::Unit d;
                 d.kind = source::Unit::Kind::Discontinuity;
                 d.t_s = u.t_s;
@@ -60,22 +66,36 @@ public:
             }
             if (part % 2 != 0) continue;
             if (part != 2) return u;
-            // As many units from the other one as come from ours.
-            source::Unit o = other_.next();
-            while (o.kind != source::Unit::Kind::End && !shift_) {   // what waited since it started
-                if (o.kind == source::Unit::Kind::Frame) shift_ = u.t_s - o.t_s;
-                else o = other_.next();
-            }
-            o.t_s += *shift_;
-            return o;
+            // The other one's units, up to the time ours has come to. Not one
+            // for one: the network hands over sound in shorter blocks than a
+            // generator does, and the two would drift apart.
+            now_ = u.t_s;
+            due_ = true;
+            if (auto o = other_due()) return *o;
         }
     }
 
 private:
+    std::optional<source::Unit> other_due() {
+        if (!held_) held_ = other_.next();
+        while (!shift_ && held_->kind != source::Unit::Kind::End) {
+            if (held_->kind == source::Unit::Kind::Frame) shift_ = now_ - held_->t_s;
+            else held_ = other_.next();
+        }
+        if (held_->kind == source::Unit::Kind::End) return held_;
+        if (held_->t_s + *shift_ > now_) { due_ = false; return std::nullopt; }
+        source::Unit o = *held_;   // its data stays until other_.next()
+        held_.reset();
+        o.t_s += *shift_;
+        return o;
+    }
     std::unique_ptr<net::NetSource> in_;
     gen::LoopbackSource other_;
     double first_s_ = -1;
     std::optional<double> shift_;
+    std::optional<source::Unit> held_;   // the other one's next, not due yet
+    bool due_ = false;                   // more of the other one may be due
+    double now_ = 0;
     int part_ = 0;
 };
 
