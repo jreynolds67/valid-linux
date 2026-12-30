@@ -14,6 +14,12 @@
 //     of one is dropped.
 //   - A longer loss, or timestamps that jump, is a discontinuity.
 //   - A picture with packets missing is left out, never shown with old rows.
+//   - A source that changes its format is followed: the pictures say their size
+//     and their timestamps the rate. Pictures of another size are left out
+//     until kFormatStands in a row agree; then a discontinuity says the new
+//     format (Unit::format).
+//   - Interlaced: each field is a picture of its own with its own timestamp,
+//     half a frame apart, and the format counts fields (InputFormat::by_field).
 //
 // No reading is looked at here, and no sound is changed.
 #pragma once
@@ -44,6 +50,7 @@ struct Picture {
     std::uint32_t rtp = 0;               // 90 kHz
     std::int64_t first_tai_ns = 0;       // when its first packet came in (the card's clock)
     bool complete = true;                // no packet of it missing
+    int field = -1;                      // interlaced: 0 upper, 1 lower; `frame` is then a whole picture made of it
     video::Frame frame;
 };
 
@@ -56,6 +63,8 @@ struct Counts {
 inline constexpr std::size_t kReorder = 8;        // packets waited for one that is not there (1 ms at 0.125 ms)
 inline constexpr double kLongestFillS = 0.034;    // a longer loss is a discontinuity: two pictures
 
+inline constexpr std::size_t kFormatStands = 8;   // pictures in a row that agree on a new format
+
 class Receiver {
 public:
     explicit Receiver(const profile::InputFormat& fmt);
@@ -65,6 +74,7 @@ public:
     void finish();
     // The next unit, valid until the next call; nullopt: nothing yet.
     std::optional<source::Unit> pop();
+    const profile::InputFormat& format() const { return fmt_; }   // as of the last picture taken in
     const Counts& counts() const { return n_; }
     transport::Reading transport() const { return timer_.reading(); }
 
@@ -84,6 +94,9 @@ private:
     void append(std::span<const double> samples);
     void flush();
     void jump(const std::string& why, double t);
+    double picture_time(std::int64_t ticks) const;
+    void follow(std::int64_t ticks, const Picture& p);
+    bool fits(const Picture& p) const;
 
     profile::InputFormat fmt_;
     int ch_ = 0;
@@ -107,6 +120,9 @@ private:
     std::optional<double> x0_;
     std::int64_t first_tick_ = 0;
     std::int64_t last_n_ = -1;
+    std::deque<std::int64_t> stamps_;    // the last ones, all of pictures of this size:
+    int width_ = 0, height_ = 0;
+    bool fields_ = false;
 };
 
 class Port {
@@ -125,7 +141,7 @@ public:
 class NetSource final : public source::Source {
 public:
     explicit NetSource(std::unique_ptr<Port> port);
-    profile::InputFormat format() const override { return port_->format(); }
+    profile::InputFormat format() const override;   // changes with a Unit::format
     std::string describe() const override { return port_->describe(); }
     const char* source_class() const override { return "st2110"; }
     source::Unit next() override;
@@ -138,7 +154,8 @@ private:
     std::unique_ptr<Port> port_;
     Receiver rx_;
     bool ended_ = false;
-    mutable std::mutex m_;               // the two below
+    mutable std::mutex m_;               // the three below
+    profile::InputFormat fmt_;
     Counts counts_;
     transport::Reading transport_;
 };

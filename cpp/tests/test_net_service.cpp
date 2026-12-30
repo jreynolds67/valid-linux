@@ -62,7 +62,6 @@ int main(int argc, char** argv) {
     CHECK(refused(listens));   // to nothing
     CHECK(refused(listens, R"({"type":"decklink","device":"mock","format":"720p59.94"})"));
     CHECK(refused(listens, R"({"type":"st2110","device":"0","format":"720p59.94"})"));
-    CHECK(refused(listens, R"({"type":"st2110","device":"sim","format":"1080i59.94"})"));
 
     if (argc > 2 && std::string(argv[2]) == "output") {
         // The generator's output, heard by both inputs, one of 8 channels.

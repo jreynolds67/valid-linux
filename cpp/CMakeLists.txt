@@ -389,13 +389,13 @@ set_tests_properties(source_switch PROPERTIES RUN_SERIAL TRUE)
 
 add_executable(test_net_receiver tests/test_net_receiver.cpp)
 target_link_libraries(test_net_receiver PRIVATE valid_core)
-foreach(case clean faults stamps)
+foreach(case clean faults stamps formats service)
   add_test(NAME net_receiver_${case} COMMAND test_net_receiver "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles" ${case})
 endforeach()
 
 add_executable(test_sim_output tests/test_sim_output.cpp)
 target_link_libraries(test_sim_output PRIVATE valid_core)
-foreach(case picture readings timing)
+foreach(case picture readings interlaced timing)
   add_test(NAME sim_output_${case} COMMAND test_sim_output "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles" ${case})
 endforeach()
 set_tests_properties(sim_output_timing PROPERTIES RUN_SERIAL TRUE)   # against the clock

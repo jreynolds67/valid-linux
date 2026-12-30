@@ -1,11 +1,13 @@
 // The generator's output on a simulated network (valid/net/sim_output.hpp),
 // received by an input.
 //
-//   test_sim_output <profiles dir> picture | readings | timing
+//   test_sim_output <profiles dir> picture | readings | interlaced | timing
 //
 //  picture   every picture arrives as it was made, and every sample.
 //  readings  the reader reads through output, network and receiver what it
 //            reads from the generator directly.
+//  interlaced  1080i59.94 reads as 1080p59.94 does; an input opened for another
+//            format follows it.
 //  timing    in real time: pictures leave on the PTP grid, the QR code's time
 //            and the timecode are those of the moment each one leaves, and a
 //            sender that runs dry starts picture and sound anew together.
@@ -39,8 +41,10 @@ static profile::InputFormat input_format(const gen::VideoFormat& v, int channels
     profile::InputFormat f;
     f.width = v.width;
     f.height = v.height;
-    f.fps_num = v.fps_num;
+    f.fps_num = v.fps_num * v.fields();
     f.fps_den = v.fps_den;
+    f.progressive = !v.interlaced;
+    f.by_field = v.interlaced;
     f.audio_channels = channels;
     return f;
 }
@@ -49,8 +53,8 @@ struct Loop {
     std::shared_ptr<net::SimWire> wire = std::make_shared<net::SimWire>();
     std::unique_ptr<net::NetSource> in;                    // listens before anything is sent
     std::unique_ptr<playout::GeneratorOutput> out;
-    Loop(const gen::GeneratorConfig& g, bool realtime, int channels = 16) {
-        in = std::make_unique<net::NetSource>(std::make_unique<net::WirePort>(wire, input_format(g.format, channels)));
+    Loop(const gen::GeneratorConfig& g, bool realtime, int channels = 16, const char* opened_for = nullptr) {
+        in = std::make_unique<net::NetSource>(std::make_unique<net::WirePort>(wire, input_format(opened_for ? gen::find_format(opened_for) : g.format, channels)));
         playout::PlayoutOptions o;
         o.name = "simulated";
         o.open = [w = wire, realtime] {
@@ -63,7 +67,7 @@ struct Loop {
 };
 
 static void picture() {
-    for (const char* name : {"720p59.94", "1080p25"}) {
+    for (const char* name : {"720p59.94", "1080p25", "1080i59.94"}) {
         gen::GeneratorConfig g;
         g.format = gen::find_format(name);
         g.show_qr = false;   // its time is not the same twice
@@ -79,10 +83,10 @@ static void picture() {
             const auto u = l.in->next();
             if (std::isnan(base)) base = std::round(u.t_s);
             if (u.kind == source::Unit::Kind::Frame) {
-                playout::pack_rows(want.video_frame(pictures), 0, H, v210.data(), rb);
-                playout::unpack_luma8(v210.data(), rb, W, H, luma.data());
+                playout::pack_rows(want.video_frame(pictures / g.format.fields()), 0, H, v210.data(), rb);
+                playout::unpack_luma8(v210.data(), rb, W, H, luma.data(), g.format.interlaced ? static_cast<int>(pictures % 2) : -1);
                 wrong += !std::equal(luma.begin(), luma.end(), u.frame.data);
-                worst_t = std::max(worst_t, std::abs(u.t_s - base - static_cast<double>(pictures) * g.format.fps_den / g.format.fps_num));
+                worst_t = std::max(worst_t, std::abs(u.t_s - base - static_cast<double>(pictures) * g.format.fps_den / (g.format.fps_num * g.format.fields())));
                 ++pictures;
             } else if (u.kind == source::Unit::Kind::Audio) {
                 const auto n = static_cast<long long>(u.audio.size()) / u.channels;
@@ -108,10 +112,10 @@ struct Read {
     int locked = 0, resets = 0;
     double lo = 1e9, hi = -1e9;
 };
-static Read read(const std::string& dir, source::Source& src, double end) {
+static Read read(const std::string& dir, source::Source& src, double end, const char* name = "/valid8_720p5994.json") {
     live::Config cfg;
     cfg.format = src.format();
-    cfg.profile = profile::load(dir + "/valid8_720p5994.json");
+    cfg.profile = profile::load(dir + name);
     cfg.audio_tolerance_s = 0.5 / 48000;
     live::Analyzer an(cfg);
     Read r;
@@ -146,9 +150,39 @@ static void readings(const std::string& dir) {
     CHECK(std::abs(a.lo - b.lo) < 0.001 && std::abs(a.hi - b.hi) < 0.001);
 }
 
-static void timing() {
+// The same generator in 1080p59.94 and in 1080i59.94: one reading.
+static void interlaced(const std::string& dir) {
+    gen::GeneratorConfig p, i;
+    p.format = gen::find_format("1080p59.94");
+    i.format = gen::find_format("1080i59.94");
+    p.audio.global_offset_ms = i.audio.global_offset_ms = 5;
+    Read a, b;
+    { Loop l(p, false); a = read(dir, *l.in, 40, "/valid8_1080p5994.json"); }
+    { Loop l(i, false); b = read(dir, *l.in, 40, "/valid8_1080p5994.json"); }
+    CHECK(a.locked >= 80 && std::abs(b.locked - a.locked) <= 16 && b.resets == 0);
+    CHECK(std::abs(a.lo - 4.9896) < 0.005 && std::abs(a.lo - b.lo) < 0.005 && std::abs(a.hi - b.hi) < 0.005);
+    // An input opened for another format follows it.
+    for (const char* opened : {"1080p59.94", "720p59.94", "1080p29.97"}) {
+        Loop l(i, false, 16, opened);
+        source::Unit u;
+        int pictures = 0, before = 0;
+        double last = NAN;
+        while (pictures < 60) {
+            u = l.in->next();
+            if (u.format) { CHECK(u.format->video_key() == "1920x1080i59.94" && u.format->by_field); before = 1; pictures = 0; }
+            if (u.kind != source::Unit::Kind::Frame) continue;
+            if (before && pictures > 1) CHECK(std::abs(u.t_s - last - 1001 / 60000.0) < 1e-6);
+            last = u.t_s;
+            if (++pictures > 30 && !before) break;
+        }
+        std::printf("opened for %s: %s\n", opened, l.in->format().video_key().c_str());
+        CHECK(before && l.in->format().video_key() == "1920x1080i59.94" && std::abs(l.in->transport().offset_us) < 12);
+    }
+}
+
+static void timing(const char* format) {
     gen::GeneratorConfig g;
-    g.format = gen::find_format("720p59.94");
+    g.format = gen::find_format(format);
     g.timecode = true;
     {
         Loop l(g, true);
@@ -173,8 +207,8 @@ static void timing() {
         int counted = 0, wrong = 0;
         for (std::size_t i = 1; i < tcs.size(); ++i) wrong += tcs[i].first != tcs[i - 1].first + 1;
         for (const auto& [k, tc] : tcs) {
-            if (k < 120) continue;   // set by the clock at first, by PTP from then on
-            const auto utc = st.qr_utc_frame0_ns + static_cast<std::int64_t>(std::llround(static_cast<long double>(k) * 1001e9L / 60000));
+            if (k < 120 / g.format.fields()) continue;   // set by the clock at first, by PTP from then on
+            const auto utc = st.qr_utc_frame0_ns + static_cast<std::int64_t>(std::llround(static_cast<long double>(k) * 1e9L * g.format.fps_den / g.format.fps_num));
             const double local = std::fmod(static_cast<double>(utc / 1000000) / 1000 + static_cast<double>(timecode::local_offset_s(utc)), 86400.0);
             const double said = tc.hours * 3600 + tc.minutes * 60 + tc.seconds;
             double d = local - said;
@@ -184,7 +218,7 @@ static void timing() {
             wrong += d < -0.2 || d > 1.2;
         }
         std::printf("%zu timecodes, %d compared, %d wrong\n", tcs.size(), counted, wrong);
-        CHECK(counted > 200 && wrong == 0);
+        CHECK(counted > 200 / g.format.fields() - 20 && wrong == 0);
     }
     {
         // Fed by hand, and no longer after 20 pictures.
@@ -221,7 +255,8 @@ int main(int argc, char** argv) {
     const std::string what = argv[2];
     if (what == "picture") picture();
     else if (what == "readings") readings(argv[1]);
-    else if (what == "timing") timing();
+    else if (what == "interlaced") interlaced(argv[1]);
+    else if (what == "timing") { timing("720p59.94"); timing("1080i59.94"); }
     else return 2;
     std::printf("%s\n", failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;
