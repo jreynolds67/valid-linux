@@ -2,8 +2,14 @@
 // length: every reading must be that input's own, whichever input is the
 // reference.
 //
-//   test_four_inputs <profiles dir> [inputs [format [seconds]]]
+//   test_four_inputs <profiles dir> readings | timing [inputs [format [seconds]]]
+//
+// readings: lip sync, from generators that wait for the analysis, so that the
+// machine's speed does not matter.
+// timing: Content and Latency, which need real time. A machine that is too slow
+// loses pictures there; its readings may then be few, but not wrong.
 #include "sim_loop.hpp"
+#include "valid/gen/loopback.hpp"
 #include "valid/json.hpp"
 #include "valid/service.hpp"
 
@@ -16,6 +22,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -43,10 +50,10 @@ constexpr double kReader = -0.0104;   // the generator read back with nothing in
 // Frame synchronizers for the picture and the sound.
 class Delayed final : public source::Source {
 public:
-    Delayed(std::unique_ptr<net::NetSource> in, Path p) : in_(std::move(in)), path_(p) {}
+    Delayed(std::unique_ptr<source::Source> in, Path p) : in_(std::move(in)), path_(p) {}
     profile::InputFormat format() const override { return in_->format(); }
     std::string describe() const override { return "delayed input"; }
-    const char* source_class() const override { return "st2110"; }
+    const char* source_class() const override { return in_->source_class(); }
     source::Unit next() override {
         for (;;) {
             source::Unit u = in_->next();
@@ -79,7 +86,7 @@ public:
     }
 
 private:
-    std::unique_ptr<net::NetSource> in_;
+    std::unique_ptr<source::Source> in_;
     const Path path_;
     std::deque<std::vector<std::uint8_t>> pictures_;
     std::deque<double> sound_;
@@ -89,20 +96,31 @@ private:
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 2) return 2;
-    const std::size_t count = argc > 2 ? static_cast<std::size_t>(std::atoi(argv[2])) : service::kMaxInputs;
+    if (argc < 3) return 2;
+    const bool timing = std::string(argv[2]) == "timing";
+    const std::size_t count = argc > 3 ? static_cast<std::size_t>(std::atoi(argv[3])) : service::kMaxInputs;
     if (count < 1 || count > std::size(kPaths)) return 2;
     gen::GeneratorConfig g;
-    g.format = gen::find_format(argc > 3 ? argv[3] : "720p59.94");
-    const double seconds = argc > 4 ? std::atof(argv[4]) : 35;
+    g.format = gen::find_format(argc > 4 ? argv[4] : "720p59.94");
+    const double seconds = argc > 5 ? std::atof(argv[5]) : timing ? 35 : 28;
     const double picture_ms = 1000.0 * g.format.fps_den / g.format.fps_num;
 
     std::atomic<bool> stop{false};
-    Loop loop(g);   // its own input is not read
+    std::optional<Loop> loop;
+    if (timing) loop.emplace(g);   // its own input is not read
     std::vector<std::unique_ptr<Delayed>> in;
     std::vector<source::Source*> srcs;
     for (std::size_t i = 0; i < count; ++i) {
-        in.push_back(std::make_unique<Delayed>(loop.listen(g.format, 16, &stop), kPaths[i]));
+        std::unique_ptr<source::Source> from;
+        if (timing) {
+            from = loop->listen(g.format, 16, &stop);
+        } else {
+            gen::LoopbackOptions o;
+            o.realtime = false;
+            o.max_frames = std::llround(seconds * 1000 / picture_ms);
+            from = std::make_unique<gen::LoopbackSource>(g, o);
+        }
+        in.push_back(std::make_unique<Delayed>(std::move(from), kPaths[i]));
         srcs.push_back(in.back().get());
     }
     service::Config cfg;
@@ -111,11 +129,12 @@ int main(int argc, char** argv) {
     cfg.status_interval_s = 1;
     std::ostringstream log;
     std::thread end([&] {
+        if (!timing) return;
         std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
         stop = true;
         for (auto& s : in) s->interrupt();
     });
-    const auto sum = service::run(cfg, srcs, {&log}, stop);
+    const auto sum = service::run(cfg, srcs, {&log}, stop, nullptr, timing ? loop->out.get() : nullptr);
     end.join();
     CHECK(sum.exit_code == 0);
 
@@ -128,6 +147,8 @@ int main(int argc, char** argv) {
         const auto n = static_cast<std::size_t>(l.number("input").value_or(1)) - 1;
         if (type == "event") {
             const auto what = l.string("text").value_or("");
+            if (what.find("measurement state reset") != std::string::npos || what.find("generator out") != std::string::npos || what.find("did not arrive") != std::string::npos)
+                std::printf("  %s\n", what.c_str());
             for (std::size_t i = 0; i < count; ++i)
                 lost[i] += what.find("measurement state reset") != std::string::npos && (count == 1 || what.rfind("input " + std::to_string(i + 1) + ":", 0) == 0);
         }
@@ -145,8 +166,9 @@ int main(int argc, char** argv) {
         int locked = 0;
         for (const auto& c : s.find("channels")->as_array()) locked += c.string("status") == "LOCKED";
         std::printf("input %zu: %d channels LOCKED at the end, %d LOCKED readings, %d wrong, %d resets\n", n + 1, locked, readings[n], wrong[n], lost[n]);
-        CHECK(readings[n] >= 32 && wrong[n] == 0);
-        CHECK(lost[n] > 0 || locked == 16);   // a machine that is too slow loses pictures; it may not be wrong
+        CHECK(wrong[n] == 0);
+        CHECK(readings[n] >= 32 && locked == 16);
+        if (!timing) continue;
         const auto& rows = s.find("video_timing")->find("inputs")->as_array();
         CHECK(rows.size() == count && s.find("video_timing")->number("ref") == static_cast<double>(n + 1));
         for (std::size_t i = 0; i < rows.size(); ++i) {
