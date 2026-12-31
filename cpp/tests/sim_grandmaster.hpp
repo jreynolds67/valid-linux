@@ -6,12 +6,14 @@
 #include <arpa/inet.h>
 #include <net/if.h>
 #include <poll.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
@@ -91,6 +93,7 @@ private:
         std::memcpy(&m[20], o_.id.data(), 8);
         put(&m[28], 1, 2);
         put(&m[30], seq, 2);
+        m[33] = static_cast<std::uint8_t>(static_cast<std::int8_t>(std::lround(std::log2(type == 11 ? o_.announce_s : o_.sync_s))));
         return m;
     }
     void send(int s, int port, const std::vector<std::uint8_t>& m) const {
@@ -101,6 +104,7 @@ private:
         (void)!sendto(s, m.data(), m.size(), 0, reinterpret_cast<sockaddr*>(&a), sizeof a);
     }
     void run() {
+        setpriority(PRIO_PROCESS, static_cast<id_t>(gettid()), -15);   // it answers at once also when the machine is busy
         std::int64_t next_sync = mono(), next_announce = mono();
         std::uint16_t sync = 0, announce = 0;
         while (!quit_) {

@@ -23,8 +23,8 @@ std::int64_t tai_now_ns() { return utc::system_ns() + kTaiNs; }
 
 }  // namespace
 
-std::int64_t next_grid_start(std::int64_t now, int fps_den) {
-    const std::int64_t every = fps_den == 1001 ? 8008 : 8000;
+std::int64_t next_grid_start(std::int64_t now, int fps_num, int fps_den) {
+    const std::int64_t every = fps_den == 1001 ? 8008 : fps_num % 25 ? 8000 : kRate;
     return ((now / 1000000000 * kRate + now % 1000000000 * kRate / 1000000000) / every + 1) * every;
 }
 
@@ -131,7 +131,7 @@ void SimOutput::start(std::int64_t first_frame) {
         if (ch_ == 0) throw playout::OutputError("not enabled");
         first_ = first_frame;
         // Stream time 0 is on the grid also when the first picture is not 0.
-        start_ = opt_.realtime ? next_grid_start(tai_now_ns(), mode_.fps_den) : opt_.start_tai_s * kRate;
+        start_ = opt_.realtime ? next_grid_start(tai_now_ns(), mode_.fps_num, mode_.fps_den) : opt_.start_tai_s * kRate;
     }
     thread_ = std::thread([this] { run(); });
 }

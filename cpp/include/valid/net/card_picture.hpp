@@ -54,7 +54,10 @@ struct CardPicture {
 class PictureDecoder {
 public:
     using Done = std::shared_ptr<const CardPicture>;
-    PictureDecoder();
+    // Memory for `ahead` pictures is made here and now: made while packets come, it
+    // takes so long (some ms, the system clears it) that the next ones are lost.
+    explicit PictureDecoder(int ahead = 2);
+    void restart();                  // forgets what it has begun
     // A packet from its RTP header on. `stamp`: when it came, by any clock.
     // Gives the picture that is done with it, if one is: whole, or given up.
     Done take(std::span<const std::uint8_t> packet, std::int64_t stamp);
@@ -81,6 +84,7 @@ private:
         std::mutex m;
         std::vector<std::unique_ptr<CardPicture>> free;
     };
+    static std::unique_ptr<CardPicture> make();
     std::shared_ptr<CardPicture> fresh();
     Done close(Open& o);
 

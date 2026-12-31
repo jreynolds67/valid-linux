@@ -38,6 +38,7 @@ public:
         int proof = 2;                  // messages before one is taken (within four intervals)
         double no_time_s = 5;
         double shun_s = 60;
+        bool operator==(const Settings&) const = default;
     };
     enum class Do { Nothing, Follow, Leave };
 

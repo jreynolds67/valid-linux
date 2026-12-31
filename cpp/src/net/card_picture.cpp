@@ -49,7 +49,24 @@ std::optional<RtpHeader> read_rtp(std::span<const std::uint8_t> p) {
     return h;
 }
 
-PictureDecoder::PictureDecoder() : pool_(std::make_shared<Pool>()) {}
+std::unique_ptr<CardPicture> PictureDecoder::make() {
+    auto p = std::make_unique<CardPicture>();
+    p->luma.resize(static_cast<std::size_t>(kMaxCardWidth) * kMaxCardHeight);
+    p->cb.resize(p->luma.size() / 2);
+    p->cr.resize(p->luma.size() / 2);
+    return p;
+}
+
+PictureDecoder::PictureDecoder(int ahead) : pool_(std::make_shared<Pool>()) {
+    for (int i = 0; i < ahead; ++i) pool_->free.push_back(make());
+}
+
+void PictureDecoder::restart() {
+    PictureDecoder anew(0);
+    anew.pool_ = pool_;
+    anew.color_ = color_;
+    *this = std::move(anew);
+}
 
 std::shared_ptr<CardPicture> PictureDecoder::fresh() {
     std::unique_ptr<CardPicture> p;
@@ -60,14 +77,7 @@ std::shared_ptr<CardPicture> PictureDecoder::fresh() {
             pool_->free.pop_back();
         }
     }
-    if (!p) {
-        p = std::make_unique<CardPicture>();
-        p->luma.resize(static_cast<std::size_t>(kMaxCardWidth) * kMaxCardHeight);
-    }
-    if (color_ && p->cb.empty()) {
-        p->cb.resize(p->luma.size() / 2);
-        p->cr.resize(p->luma.size() / 2);
-    }
+    if (!p) p = make();
     return {p.release(), [pool = pool_](CardPicture* q) {
                 std::unique_ptr<CardPicture> back(q);
                 std::lock_guard<std::mutex> lk(pool->m);

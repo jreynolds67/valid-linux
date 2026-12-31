@@ -4,6 +4,7 @@
 
 #include "valid/timecode.hpp"
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -17,6 +18,14 @@ namespace valid::net {
 // Up to 30 pictures a second the packet is VITC1 (the lower field's: VITC2);
 // above, two pictures share a number and the second one's packet is VITC2.
 std::vector<std::uint8_t> anc_payload(const timecode::Timecode* tc, int field, std::uint16_t seq_high = 0);
+
+// The same packet not packed yet, for a card's driver that packs it itself: eight
+// bits a word, without parity.
+struct AncWords {
+    int did = 0x60, sdid = 0x60, line = 0;
+    std::array<std::uint8_t, 16> udw{};
+};
+AncWords anc_words(const timecode::Timecode& tc, int field);
 
 struct AncTimecode {
     timecode::Timecode tc;    // frames: as sent, 0-29; nominal is not in it
