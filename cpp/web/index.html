@@ -185,7 +185,7 @@
   .preview .vid-ctl .listen svg { position: static; inset: auto; }
   .vid-meta { color: var(--dim); font-size: .85em; display: flex; flex-wrap: wrap; gap: .3em .8em; }
   /* Video Timing (ms), as on the MatchBox analyser (manual 8.3.8-8.3.11):
-     one row per input (two at most), a Ref radio marking the
+     one row per input (up to four), a Ref radio marking the
      reference input, the format, and one timing column that a dropdown
      switches between Content (the picture's timing against the reference
      input, matched by QR source; 0.0 on the reference) and Latency (picture
@@ -583,6 +583,13 @@
   /* Video Timing Ref radio: drawn like the page's own dots, centred in its row. */
   .vt td.vt-ref { vertical-align: middle; line-height: 0; }
   .vt input[type=radio] { display: block; margin: 0 auto; width: 1.2em; height: 1.2em; }
+  /* Three and four inputs: the box keeps the tables' height, so its lines
+     close up; otherwise the controls at the bottom are cut off. */
+  .ovl-strip > .ovl-video.many { gap: .15em; }
+  .many .vt td, .many dl.info dt, .many dl.info dd { padding-top: 0; padding-bottom: 0; line-height: 1.3; }
+  .many .vt td.vt-ref { line-height: 0; }
+  .many .vt th { padding-top: .1em; padding-bottom: .1em; }
+  .many .sec-title { padding-top: 0; padding-bottom: .1em; }
   /* Settings window */
   dialog.dlg { background: #06080c; border: 1px solid rgba(255,255,255,.14); border-radius: 4px; width: min(980px, 96vw);
                font-size: 14px; }
@@ -681,7 +688,7 @@
       </div>
       <div class="ovl-panel ovl-video">
       <!-- Right-hand box (Jack, Dec 17): as tall as the readout tables.
-           Video Timing on top (two inputs, Content and Latency side by
+           Video Timing on top (up to four inputs, Content and Latency side by
            side), then Status & Controls, with the listen, Settings and
            full-screen controls on its bottom line. -->
       <div class="vt" id="vt"><div class="sec-title" data-help="vt"><span class="h1">Video Timing</span></div>
@@ -1202,7 +1209,7 @@ function draw(s) {
                               : st === "PROFILE_MISMATCH" || st === "FORMAT_MISMATCH" || st === "REFUSED" || st === "NO_INPUT" ? "bad" : "");
   $("format").textContent = s.format || "–";
   $("source").textContent = s.source || "–";
-  // Two inputs: the page shows the reference input's readings (Jack, Dec 17).
+  // Several inputs: the page shows the reference input's readings (Jack, Dec 17).
   $("input-dt").textContent = s.inputs > 1 ? `Input ${s.input}` : "Input";
   $("input-dd").title = `${s.format || "–"} · ${s.source || "–"}`;
   $("profile").innerHTML = "";
@@ -1419,8 +1426,8 @@ function transportTiming(tr) {
   dd.title = lines.filter(Boolean).join("\n");
 }
 
-// Video Timing (ms), MatchBox style: one row per input, two rows (this
-// box takes two inputs; Jack, Dec 17), Ref radio, format, and Content and
+// Video Timing (ms), MatchBox style: one row per input, never fewer than
+// two (Jack, Dec 17) and up to four (Jack, Dec 30), Ref radio, format, and Content and
 // Latency side by side (no dropdown).
 function videoTiming(s) {
   const body = $("vt-rows");
@@ -1428,7 +1435,8 @@ function videoTiming(s) {
   const vt = s.video_timing || {};
   const inputs = vt.inputs || [];
   const ntp = s.clock || {};
-  for (let i = 0; i < 2; i++) {
+  $("vt").parentElement.classList.toggle("many", inputs.length > 2);
+  for (let i = 0; i < Math.max(2, inputs.length); i++) {
     const v = inputs.find(x => x.input === i + 1);
     const tr = document.createElement("tr");
     tr.id = "vt" + (i + 1);
@@ -1466,7 +1474,7 @@ function videoTiming(s) {
       if (num !== "–") { const u = document.createElement("span"); u.className = "unit"; u.textContent = "ms"; td.append(u); }
       if (rest) td.append(" " + rest); };
     const ctd = tipOn(cell(tr, "", "vt-time" + (cdim ? " dim" : "")), "vt_content", !v ? "No input" : v.picture_format ? "No reading: the picture is not in this input's format" : v.ref ? "This is the reference input"
-      : v.content_ms == null ? "No reading: the two inputs do not show the same source"
+      : v.content_ms == null ? `No reading: inputs ${vt.ref} and ${v.input} do not show the same source`
       : `${v.content_ms.toFixed(1)} ms against input ${vt.ref}`);
     withUnit(ctd, ct, "");
     const lm = /^(\S+)(?: (.*))?$/.exec(lt || "");
@@ -1660,14 +1668,14 @@ pvBox.addEventListener("dblclick", e => { if (!e.target.closest("button, .ovl-pa
 const keyTaken = e => e.ctrlKey || e.metaKey || e.altKey || e.repeat ||
   !!e.target.closest("input:not([type=checkbox], [type=radio], [type=range]), textarea, select, [contenteditable]");
 // The input this browser shows (Video Timing's Ref); every other one keeps
-// its own. Both are measured and encoded all the time, so this only changes
+// its own. All are measured and encoded all the time, so this only changes
 // which one the page is sent: tables, meters, picture and Listen.
 function pickInput(n) {
   const vt = (last && last.video_timing) || {}, ins = vt.inputs || [];
   if (ins.length < 2 || vt.ref === n || !ins.some(v => v.input === n)) return;
   myInput = n;
   remember("valid.input", String(n));
-  // Nothing of the other input stays while the new one is on its way.
+  // Nothing of the one before stays while the new one is on its way.
   stopStream();
   pvImg.src = BLANK;
   mt.ch = [];
@@ -1680,7 +1688,7 @@ function pickInput(n) {
 document.addEventListener("keydown", e => {
   if (keyTaken(e)) return;
   if (e.key === "o" || e.key === "O") { pvOverlay.click(); return; }  // these also with Settings open
-  if (e.key === "1" || e.key === "2") { pickInput(+e.key); return; }
+  if (/^[1-4]$/.test(e.key)) { pickInput(+e.key); return; }
   if (setDlg.open) return;
   if (e.key === "f" || e.key === "F") { e.preventDefault(); setFullscreen(!isFullscreen()); }
   else if (e.key === "Escape" && pvBox.classList.contains("pseudo-fs")) setFullscreen(false);
@@ -3548,10 +3556,10 @@ const TIPS = {
     The clip light means a sample reached full scale, and clears after 5 s. Click a channel to clear its peak and clip light.`],
   peak_hold: ["Peak hold", `The highest level on this channel in dBFS, held for 2 s before it falls. Line-up tone from our generator reads −20, and EBU tone −18. Click the channel to clear it.`],
   // Video Timing
-  vt: ["Video Timing", `Compares the picture on each input, separately from the audio. Content is how far one input's picture is behind the other's, and Latency is how long the picture took to get here from the generator.
+  vt: ["Video Timing", `Compares the picture on each input, separately from the audio. Content is how far each input's picture is behind the reference input's, and Latency is how long the picture took to get here from the generator.
     With matched paths Content reads 0.0 ms, and Latency is only the delay of the equipment in between. Video processing in a path changes both. For lip sync, use AV timing in the channel tables.`],
-  vt_ref: ["Reference input (1, 2)", `The input the other one is compared with, so choose the one you trust. The tables, meters, picture and Listen all follow it, on this browser only: someone else can look at the other input.
-    Both inputs are measured all the time, so switching is immediate. The 1 and 2 keys switch too. With one input, it is always input 1.`],
+  vt_ref: ["Reference input (1 to 4)", `The input the others are compared with, so choose the one you trust. The tables, meters, picture and Listen all follow it, on this browser only: someone else can look at another input.
+    All inputs are measured all the time, so switching is immediate. The number keys switch too. With one input, it is always input 1.`],
   vt_format: ["Format", `The video format this input is receiving, for example 1080p59.94. It follows the source when that changes its format. If it is not what you meant to send, check the source's output setting and any converter in the path.`],
   vt_qr: ["QR code", `Whether the code in the test picture is being read. It tells the analyzer which source this is and when the picture was made. A green ✓ is normal, and – means no code was found.
     An amber ✓ means the source's clock is not synced, so there is no Latency. If the code is not read, check that Show QR is on and that the picture is not soft, cropped or covered. A phone may be tilted too far.`],
@@ -3717,7 +3725,7 @@ const TIPS = {
   pic_circle: ["Circle", `What the clock in the middle of the picture shows. BLITS is the normal choice and works with every tone. The colors on the ring map the BLITS sequence or the GLITS gaps.
     BLITS tones need the BLITS ring for their full ±6 s range. Bounce and Off leave no clock hand to measure.`],
   pic_edges: ["Edge markers", `A thin dashed white line around the very edge of the picture, normally on. If a side is missing downstream, the picture was cropped or scaled. Timing does not use it.`],
-  pic_qr: ["Show QR", `Puts a QR code in the picture with the source's identity and exact time, normally on. Without it there is no Latency, and Content cannot confirm that both inputs show the same source. Lip sync still works.`],
+  pic_qr: ["Show QR", `Puts a QR code in the picture with the source's identity and exact time, normally on. Without it there is no Latency, and Content cannot confirm that two inputs show the same source. Lip sync still works.`],
   gen_timecode: ["Send timecode", `Sends the time of day as timecode in the ancillary data of the generator's output, normally off. It is drop-frame at 29.97 and 59.94, and follows the time server and this PC's time zone.
     To match house timecode, set the same jam sync time in Settings › Clock. It does not change the picture, the sound or any reading.`],
 };

@@ -21,7 +21,7 @@ SECONDS = {
     "live_robust_lost_picture": 27, "live_stability": 26, "live_robust_voice_idents": 23, "live_dropouts_shift": 21,
     "live_robust_noisy_audio": 18, "live_robust_damaged_picture": 18, "live_robust_old_rows": 60, "live_robust_digits_in_picture": 25, "live_robust_closed_up_sound": 40, "live_robust_odd_channels": 18, "voice": 18, "blits": 14,
     # Alone on the machine (RUN_SERIAL), so they count twice.
-    "service": 350, "web": 28, "timecode": 52, "source_switch": 160, "playout_realtime": 70,
+    "service": 350, "web": 28, "timecode": 52, "source_switch": 160, "four_inputs": 80, "playout_realtime": 70,
     "playout_readings": 50, "playout_pictures": 40,
     "net_service": 110, "net_service_output": 85, "net_service_ptp": 85, "ptp": 30, "stamp_check": 40, "nmos": 25, "nmos_route": 95,
     "two_paths": 6, "two_paths_service": 60,

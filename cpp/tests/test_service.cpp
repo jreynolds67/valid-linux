@@ -159,8 +159,11 @@ void test_config() {
     expect(two.inputs.size() == 2 && two.inputs[1].index == 1 && two.inputs[1].net_channels == 8 && two.inputs[0].net_channels == 16, "inputs list");
     write(d / "two1.json", R"({"input":{"path":"x"},"inputs":[{"path":"y"}],"profile":"p"})");
     expect(throws(d / "two1.json"), "input and inputs together refused");
-    write(d / "two2.json", R"({"inputs":[{"path":"x"},{"path":"y"},{"path":"z"}],"profile":"p"})");
-    expect(throws(d / "two2.json"), "three inputs refused");
+    write(d / "two2.json", R"({"inputs":[{"path":"w"},{"path":"x"},{"path":"y"},{"path":"z"}],"profile":"p"})");
+    const auto four = service::load_config((d / "two2.json").string());
+    expect(four.inputs.size() == 4 && four.inputs[3].index == 3, "four inputs");
+    write(d / "two2.json", R"({"inputs":[{"path":"v"},{"path":"w"},{"path":"x"},{"path":"y"},{"path":"z"}],"profile":"p"})");
+    expect(throws(d / "two2.json"), "five inputs refused");
     write(d / "two3.json", R"({"inputs":[{"type":"generator"},{"type":"st2110","device":"sim"}],"profile":"p"})");
     expect(throws(d / "two3.json"), "in-app loopback with a second input refused");
     write(d / "k0.json", R"({"input":{"path":"x"},"profile":"p","clock":{"ntp_server":"","fallback_server":""}})");

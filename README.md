@@ -65,7 +65,7 @@ Next steps (not yet prioritized):
 1. **`valid calibrate`**: measure and store K_cal per format and input type,
    with a web UI page, so the UI shows real offsets instead of UNCAL.
 2. **The real network card**: receiving, then sending, against the PTP clock.
-3. **A long run**, a day or more, one and two inputs.
+3. **A long run**, a day or more, one, two and four inputs.
 
 ## Setup
 
@@ -292,7 +292,7 @@ made by `valid generate` have none, since they have no time of day.
 
 When the source changes its format, a network input follows by itself.
 
-For two inputs, give `"inputs"`, a list, instead of `"input"`. Each is measured
+For two to four inputs, give `"inputs"`, a list, instead of `"input"`. Each is measured
 in full; Video Timing compares them (Content), and the log has one line per
 input. With an output as well:
 
@@ -309,7 +309,14 @@ input. With an output as well:
 }
 ```
 
-The two can also be files. The in-app loopback (`"type": "generator"`) works alone only.
+How many run at once depends on the machine. Four at 1080p59.94 took more than
+all of a 4-core 2.1 GHz cloud machine: pictures were lost and readings came and
+went, though none that was LOCKED was wrong. One, two and three took 1.4, 2.8 and
+3.7 of its cores, the simulated network included. Each input's pictures are read
+on one thread, which took up to 0.9 of a core there, so fast cores matter as well
+as many. A real network card's own work comes on top and is not measured yet.
+
+They can also be files. The in-app loopback (`"type": "generator"`) works alone only.
 
 Modes: 1080p59.94, 29.97, 24 and 23.98, 720p59.94 and 1080i59.94. The 25 and 50 Hz
 formats are refused in the config and by `valid generate` (`VideoFormat::offered`
@@ -322,8 +329,9 @@ can be sent, not read. Files work in 1080i too, written
 upper field first and read by their field order tag. The in-app loopback is
 progressive only.
 
-Up to 10 s of input can wait while the analysis is busy (acquiring 16 channels
-takes it several seconds), within an eighth of the machine's memory;
+Up to 10 s of each input can wait while the analysis is busy (acquiring 16 channels
+takes it several seconds), within an eighth of the machine's memory for all inputs together (four at
+1080p59.94 reach 10 s with 40 GB, and 4 s with 16 GB);
 `"analyzer": {"buffer_s": 20}` sets another length, within half of it. Readings
 run late by whatever is waiting until the analysis has caught up; the preview
 does not.
@@ -481,12 +489,12 @@ configuration only: `web.preview.width`, `web.preview.fps` (up to 60, 0 for no
 preview) and `web.preview.quality`; 1920 at 60 fps is about four and a half
 times the encoding of the default.
 
-**Two inputs, several operators.** Every page looks at the input picked with
-Video Timing's Ref (or the keys **1** and **2**), and that choice is the
+**Several inputs, several operators.** Every page looks at the input picked with
+Video Timing's Ref (or the keys **1** to **4**), and that choice is the
 browser's own: one operator can look at input 1 while another looks at
 input 2. Tables, meters, picture and Listen follow it. Up to 16 pages can listen at
 once. A browser allows six connections to one address and a visible, listening
-page uses three, so two such windows of one browser leave none for buttons. Both inputs are
+page uses three, so two such windows of one browser leave none for buttons. All inputs are
 measured and encoded either way.
 
 The full-screen button on
@@ -615,7 +623,7 @@ reload.
 | `GET /api/generator/fonts/<name>` | A font file |
 | `POST /api/generator/unlock`, `lock`, `password`, `question`, `reset` | The password; `unlock` returns the token the changes need (`Authorization: Bearer …`) |
 
-Status, events, preview and sound take `?input=2` for the second input. The
+Status, events, preview and sound take `?input=2` for the second input, and so on. The
 generator's own addresses answer only with a `"generator"` block in the config.
 A change it accepts is answered with 202; whether the generator took it shows in
 `warning` of `GET /api/generator`.
