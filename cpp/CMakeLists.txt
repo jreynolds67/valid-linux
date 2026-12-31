@@ -141,7 +141,8 @@ target_include_directories(valid_playout PUBLIC include)
 target_link_libraries(valid_playout PUBLIC valid_gen valid_utc Threads::Threads)
 
 # ST 2110 on a plain network card: the receiver, and a simulated input.
-add_library(valid_net src/net/receiver.cpp src/net/merge.cpp src/net/anc.cpp src/net/sound.cpp src/net/stamp_check.cpp src/net/sim_port.cpp src/net/sim_output.cpp)
+add_library(valid_net src/net/receiver.cpp src/net/merge.cpp src/net/anc.cpp src/net/sound.cpp src/net/stamp_check.cpp src/net/sim_port.cpp src/net/sim_output.cpp
+  src/net/card_master.cpp src/net/card_picture.cpp)
 target_include_directories(valid_net PUBLIC include)
 target_link_libraries(valid_net PUBLIC valid_playout valid_transport valid_st2110 valid_core)   # each uses the other: InputFormat
 
@@ -374,6 +375,18 @@ target_link_libraries(test_two_paths PRIVATE valid_core)
 add_test(NAME two_paths COMMAND test_two_paths)
 add_test(NAME two_paths_service COMMAND test_two_paths service "${CMAKE_CURRENT_SOURCE_DIR}/..")
 set_tests_properties(two_paths_service PROPERTIES RUN_SERIAL TRUE)   # against the clock
+
+# The network card (docs: net/card.hpp). What needs no card and no driver:
+add_executable(test_card_picture tests/test_card_picture.cpp)
+target_link_libraries(test_card_picture PRIVATE valid_net)
+add_test(NAME card_picture COMMAND test_card_picture)
+# The plant's recordings are not in the repository.
+set(VALID_RECORDINGS "" CACHE PATH "Folder with ST 2110 recordings (*.pcap) for the tests")
+add_test(NAME card_picture_recorded COMMAND test_card_picture recorded "${VALID_RECORDINGS}")
+set_tests_properties(card_picture_recorded PROPERTIES SKIP_RETURN_CODE 77)
+add_executable(test_card_master tests/test_card_master.cpp)
+target_link_libraries(test_card_master PRIVATE valid_net)
+add_test(NAME card_master COMMAND test_card_master)
 
 add_executable(test_missing_sound tests/test_missing_sound.cpp)
 target_link_libraries(test_missing_sound PRIVATE valid_core)
