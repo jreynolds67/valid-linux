@@ -2,6 +2,7 @@
 // the node, refuse a resource and fail. "route": a controller's connections in
 // the running service, and what they do to the readings.
 #include "valid/net/route.hpp"
+#include "valid/network.hpp"
 #include "valid/nmos/node.hpp"
 #include "valid/service.hpp"
 #include "valid/st2110.hpp"
@@ -396,6 +397,7 @@ static void two_paths() {
     anc.key = "output/ancillary";
     anc.label = "Out";
     anc.essence = net::Essence::Ancillary;
+    anc.payload_type = 100;
     anc.to = {{"233.252.0.3", 5004}, {"233.252.1.3", 5006}};
     f.o.senders.push_back(anc);
     f.o.receivers[0].formats = {{"720p59.94", 1280, 720, 60000, 1001, false}, {"1080i59.94", 1920, 1080, 30000, 1001, true}};
@@ -549,6 +551,118 @@ static void system_settings() {
     fs::remove(f.o.state_file);
 }
 
+// What the page does (network.hpp): settings are checked, kept and used at once, and
+// a connection stays as it is meanwhile; an input is connected by hand; NMOS is off.
+static void settings() {
+    std::printf("network settings\n");
+    const auto d = fs::temp_directory_path() / ("valid_network_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(d);
+    const auto load = [&](const std::string& net = R"("network":{"output":{"video":["233.252.0.1","233.252.1.1"],"audio":"233.252.0.2"}})") {
+        std::ofstream(d / "c.json") << R"({"inputs":[{"type":"st2110","device":"sim-output"},{"type":"st2110","device":"sim-output"}],"output":{"type":"st2110","device":"sim","format":"720p59.94"},"mode":"GLASS",)" << net << "}";
+        return service::load_config((d / "c.json").string());
+    };
+    using net::Essence;
+    std::vector<int> domains;
+    std::mutex m;
+    std::vector<std::string> notes;
+    const auto note = [&](const std::string& t) { std::lock_guard<std::mutex> lk(m); std::printf("  %s\n", t.c_str()); notes.push_back(t); };
+    const auto set = [&](service::Network& n, const std::string& text) {
+        const auto v = json::parse(text);
+        try { n.set(&v); return true; }
+        catch (const std::invalid_argument& e) { std::printf("  refused: %s\n", e.what()); return false; }
+    };
+    const auto input = [&](service::Network& n, const std::string& text) {
+        try { n.set_input(json::parse(text), "page"); return true; }
+        catch (const std::invalid_argument& e) { std::printf("  refused: %s\n", e.what()); return false; }
+    };
+    const auto to = [](const std::shared_ptr<net::Route>& r, Essence e, std::size_t p) {
+        const auto a = r->get(e)[p];
+        return a ? a->group + ":" + std::to_string(a->port) + (a->source.empty() ? "" : " " + a->source) : std::string("-");
+    };
+    {
+        const auto c = load();
+        CHECK(c.network_enabled && !c.network.nmos && c.network.ptp_domain == 0);
+        service::Network n(c, note);
+        n.on_ptp_domain([&](int x) { domains.push_back(x); });
+        n.start();
+        CHECK(domains == std::vector<int>{0} && n.port() == 0);
+        const auto& in = c.inputs[0].route;
+        const auto& out = c.output_route;
+        CHECK(to(out, Essence::Video, 0) == "233.252.0.1:5004 127.0.0.1" && to(out, Essence::Video, 1) == "-" && to(out, Essence::Ancillary, 0) == "-");
+        // By hand.
+        CHECK(!input(n, R"([{"input":3,"kind":"video","to":["233.252.0.1"]}])"));
+        CHECK(!input(n, R"([{"input":1,"kind":"video","to":["233.252.0.1:5004 from 233.252.0.9"]}])"));
+        CHECK(!input(n, R"([{"input":1,"kind":"audio","channels":65,"to":["233.252.0.1"]}])"));
+        CHECK(!input(n, R"([{"input":1,"kind":"video","to":["233.252.0.1"]},{"input":1,"kind":"audio","to":["10.0.0.1"]}])") && to(in, Essence::Video, 0) == "-");
+        CHECK(input(n, R"([{"input":1,"kind":"video","to":["233.252.0.1 from 127.0.0.1"]},{"input":1,"kind":"audio","channels":8,"bits":16,"to":["233.252.0.2:5010"]}])"));
+        CHECK(to(in, Essence::Video, 0) == "233.252.0.1:5004 127.0.0.1" && to(in, Essence::Audio, 0) == "233.252.0.2:5010");
+        const auto ends = json::parse(n.status_json());
+        bool seen = false;
+        for (const auto& x : ends.find("connections")->as_array())
+            if (x.number("input") == 1.0 && x.string("kind") == "audio") seen = x.number("channels") == 8.0 && x.number("bits") == 16.0;
+        CHECK(seen && !ends.find("enabled")->as_bool());
+
+        // Refused, one after the other, and all as it was.
+        const auto before = n.settings();
+        for (const char* bad : {R"({"network":{"ptp":{"domain":128}}})", R"({"network":{"ptp":{"domain":0.5}}})", R"({"network":{"interfaces":[{"name":"red","ip":"192.0.2"}]}})",
+                                R"({"network":{"interfaces":[{"name":"red","ip":"192.0.2.1","mask":"255.0.255.0"}]}})", R"({"network":{"interfaces":[{"name":"red","ip":"192.0.2.1","mask":"255.255.255.0","gateway":"192.0.3.1"}]}})",
+                                R"({"network":{"interfaces":[{"name":"red","ip":"192.0.2.1"},{"name":"blue","ip":"192.0.2.1"}]}})", R"({"network":{"interfaces":[{"name":"no-such-port"}]}})", R"({"network":{"interfaces":[{"mask":"255.255.255.0"}]}})",
+                                R"({"network":{"output":{"packing":"XPM"}}})", R"({"network":{"output":{"payload_types":{"video":95}}}})", R"({"nmos":{"port":70000}})", R"({"nmos":{"system":"https://x"}})", R"({"nmos":{"label":" "}})", "[]"})
+            CHECK(!set(n, bad));
+        CHECK(n.settings() == before && to(in, Essence::Video, 0) == "233.252.0.1:5004 127.0.0.1" && !fs::exists(d / "network_settings.json"));
+
+        // The PTP domain alone: nothing is touched, not even for a moment.
+        const auto version = in->version();
+        CHECK(set(n, R"({"network":{"ptp":{"domain":127}}})") && domains.back() == 127 && in->version() == version);
+        // Blue is added: red stays, and the config's second address counts now.
+        CHECK(set(n, R"({"network":{"interfaces":[{"name":"red","ip":"192.0.2.1","mask":"255.255.255.0","gateway":"192.0.2.254"},{"name":"blue","ip":"198.51.100.1"}],"output":{"packing":"GPM","payload_types":{"video":112}}},"nmos":{"enabled":true,"port":0}})"));
+        CHECK(to(in, Essence::Video, 0) == "233.252.0.1:5004 127.0.0.1" && to(in, Essence::Video, 1) == "-" && to(in, Essence::Audio, 0) == "233.252.0.2:5010");
+        CHECK(to(out, Essence::Video, 0) == "233.252.0.1:5004 192.0.2.1" && to(out, Essence::Video, 1) == "233.252.1.1:5004 198.51.100.1" && to(out, Essence::Audio, 1) == "-");
+        CHECK(domains.size() == 2 && n.port() > 0);
+        const Client api{"http://127.0.0.1:" + std::to_string(n.port())};
+        const auto sdp = api.get(api.single("sender", api.id("sender", "video")) + "transportfile").body;
+        CHECK(sdp.find("RTP/AVP 112\r\n") != std::string::npos && sdp.find("PM=2110GPM") != std::string::npos && sdp.find("a=group:DUP") != std::string::npos);
+        const auto sound = api.get(api.single("sender", api.id("sender", "audio")) + "transportfile").body;
+        CHECK(sound.find("a=group:DUP") == std::string::npos && st2110::parse_sdp(sound).size() == 1);   // red only
+        const auto anc = api.single("sender", api.id("sender", "data"));
+        CHECK(api.get(anc + "transportfile").code == 404);
+        CHECK(api.patch(anc + "staged", R"({"master_enable":true,"activation":{"mode":"activate_immediate"}})").code == 400);
+        CHECK(api.patch(anc + "staged", R"({"master_enable":true,"transport_params":[{"destination_ip":"233.252.0.3"},{}],"activation":{"mode":"activate_immediate"}})").code == 200);
+        CHECK(to(out, Essence::Ancillary, 0) == "233.252.0.3:5004 192.0.2.1" && to(out, Essence::Ancillary, 1) == "-");
+        CHECK(input(n, R"([{"input":1,"kind":"video","to":["",""]}])") && to(in, Essence::Video, 0) == "-");
+    }
+    {   // kept
+        const auto c = load();
+        CHECK(c.network.ptp_domain == 127 && c.network.nmos && c.network.paths() == 2 && c.network_config.ptp_domain == 0);
+        CHECK(c.ptp.domain == 127);   // the saved one is what the clock starts with
+        utc::Clock clock(c.clock);
+        clock.use_card(std::make_unique<ptp::SimCardClock>(), c.ptp);
+        const auto follows = [&](int domain) { return soon([&] { const auto p = clock.card()->state(); return p.locked && p.facts.domain == domain; }); };
+        CHECK(follows(127));
+        service::Network n(c, note);
+        n.on_ptp_domain([&](int x) { clock.card()->set_domain(x); });
+        n.start();
+        const auto losses = [&] { return clock.card()->state().losses; };
+        CHECK(losses() == 0);           // told the same again: nothing is lost
+        CHECK(set(n, R"({"network":{"ptp":{"domain":7}}})") && follows(7) && losses() == 1);
+        CHECK(load().ptp.domain == 7);
+        CHECK(to(c.output_route, Essence::Ancillary, 0) == "233.252.0.3:5004 192.0.2.1" && to(c.inputs[0].route, Essence::Audio, 0) == "233.252.0.2:5010");
+        n.set(nullptr);
+        CHECK(n.settings() == c.network_config && !fs::exists(d / "network_settings.json"));
+        CHECK(follows(0));
+    }
+    {   // an interface that has no address yet: said, and used once it is there
+        const auto c = load(R"("network":{"interfaces":[{"name":"no-such-port"}]})");
+        service::Network n(c, note);
+        n.start();
+        CHECK(json::parse(n.page_json()).string("error").value_or("").find("no-such-port") != std::string::npos);
+        std::this_thread::sleep_for(3500ms);
+        CHECK(std::count_if(notes.begin(), notes.end(), [](const auto& t) { return t.find("not in use yet") != std::string::npos; }) == 1);
+        CHECK(set(n, R"({"network":{"interfaces":[{"name":"no-such-port","ip":"192.0.2.1"}]}})") && json::parse(n.page_json()).string("error") == "");
+    }
+    fs::remove_all(d);
+}
+
 // Both inputs on our own output through a controller. Input 1 is taken again
 // while it reads, which must disturb nothing; input 2 is disconnected and
 // connected again, which must be a break each time and give the same reading.
@@ -558,17 +672,17 @@ static void route(const fs::path& root) {
     const auto write = [&](const std::string& nmos) {
         std::ofstream(d / "c.json") << R"({"inputs":[{"type":"st2110","device":"sim-output"},{"type":"st2110","device":"sim-output"}],
             "output":{"type":"st2110","device":"sim","format":"720p59.94","offset_ms":3},"mode":"VALID","status_interval_s":1,"clock":{"ntp_server":""},
-            "profile_dir":")" << (root / "docs" / "profiles").generic_string() << "\",\"nmos\":" << nmos << "}";
+            "profile_dir":")" << (root / "docs" / "profiles").generic_string() << "\"," << nmos << "}";
         return service::load_config((d / "c.json").string());
     };
-    for (const char* bad : {R"({"output_video":"233.252.0.1"})", R"({"output_video":"10.0.0.1","output_audio":"233.252.0.2"})",
-                            R"({"output_video":"233.252.0.1","output_audio":"233.252.0.1"})", R"({"output_video":["233.252.0.1","233.252.1.1"],"output_audio":"233.252.0.2"})", R"({"interface":["lo",{"ip":"192.0.2.1"}],"output_video":"233.252.0.1","output_audio":"233.252.0.2"})",
-                            R"({"registry":"https://x","output_video":"233.252.0.1","output_audio":"233.252.0.2"})"}) {
+    for (const char* bad : {R"("network":{"output":{"video":"10.0.0.1","audio":"233.252.0.2"}})", R"("network":{"output":{"video":"233.252.0.1","audio":"233.252.0.1"}})",
+                            R"("network":{"output":{"video":["233.252.0.1","233.252.1.1","233.252.2.1"]}})", R"("nmos":{"registry":"https://x"})", R"("nmos":{"output_video":"233.252.0.1"})",
+                            R"("network":{"ptp":{"domain":128}})", R"("network":{"interfaces":[{"name":"a"},{"name":"b"},{"name":"c"}]})", R"("network":{"interfaces":["a"]})"}) {
         bool refused = false;
         try { write(bad); } catch (const std::exception& e) { refused = true; std::printf("refused: %s\n", e.what()); }
         CHECK(refused);
     }
-    auto cfg = write(R"({"port":0,"host":"127.0.0.1","output_video":"233.252.0.1","output_audio":"233.252.0.2"})");
+    auto cfg = write(R"("nmos":{"port":0,"host":"127.0.0.1"},"network":{"output":{"video":"233.252.0.1","audio":"233.252.0.2"}})");
     nmos::Node node(cfg.nmos);
     node.start();
     const Client c{"http://127.0.0.1:" + std::to_string(node.port())};
@@ -636,7 +750,7 @@ static void route(const fs::path& root) {
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc > 2 && std::string(argv[1]) == "route") route(argv[2]);
-    else { registration(); connections(); two_paths(); system_settings(); }
+    else { registration(); connections(); two_paths(); system_settings(); settings(); }
     std::printf("nmos: %s\n", failures ? "FAIL" : "all checks passed");
     return failures ? 1 : 0;
 }

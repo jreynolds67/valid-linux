@@ -6,10 +6,15 @@
   "output": { "type": "st2110", "device": "sim", "format": "1080p59.94" },
   "nmos": {
     "enabled": true,
-    "registry": "192.0.2.10:8080",
-    "output_video": "233.252.0.1:5004",
-    "output_audio": "233.252.0.2:5004",
-    "output_ancillary": "233.252.0.3:5004"
+    "registry": "192.0.2.10:8080"
+  },
+  "network": {
+    "ptp": { "domain": 0 },
+    "output": {
+      "video": "233.252.0.1:5004",
+      "audio": "233.252.0.2:5004",
+      "ancillary": "233.252.0.3:5004"
+    }
   },
   "mode": "AUTO",
   "profile_dir": "../docs/profiles",

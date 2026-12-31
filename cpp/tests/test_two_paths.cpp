@@ -255,7 +255,7 @@ static void whole_program(const fs::path& root) {
     fs::create_directories(d);
     std::ofstream(d / "c.json") << R"({"input":{"type":"st2110","device":"sim-output"},
         "output":{"type":"st2110","device":"sim","format":"720p59.94","offset_ms":3,"timecode":true},"mode":"VALID","status_interval_s":1,"clock":{"ntp_server":""},
-        "nmos":{"port":0,"output_video":"233.252.0.1","output_audio":"233.252.0.2"},
+        "network":{},
         "profile_dir":")" << (root / "docs" / "profiles").generic_string() << "\"}";
     auto cfg = service::load_config((d / "c.json").string());
     const auto address = [](int path, int last) { return net::Address{"233.252." + std::to_string(path) + "." + std::to_string(last), 5004, ""}; };

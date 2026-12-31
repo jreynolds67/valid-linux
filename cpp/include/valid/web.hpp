@@ -255,6 +255,9 @@ public:
         std::function<std::string()> status;
         std::function<void(const std::optional<std::string>&)> set_registry;
         std::function<void(const json::Value*, const std::string& peer)> set_output;
+        std::function<void(const json::Value&, const std::string& peer)> set_input;
+        std::function<std::string()> settings;                 // of the network: network.hpp
+        std::function<void(const json::Value*)> set_settings;  // nullptr: as in the config
     };
     void set_nmos(Nmos n);
     std::vector<std::string> take_notes();

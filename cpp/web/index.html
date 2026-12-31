@@ -202,6 +202,14 @@
   .vt td.vt-n { text-align: right; width: 1%; }
   .ntp-grid { display: grid; grid-template-columns: max-content minmax(0, 22em); gap: 6px 12px; align-items: center; margin: 6px 0; }
   .ntp-grid input { font: inherit; padding: 2px 6px; }
+  .net-if { display: grid; grid-template-columns: max-content repeat(4, minmax(0, 12em)); gap: 6px 14px; align-items: center; margin: 6px 0; }
+  .net-if .h { font-size: 11px; color: var(--dim); }
+  .net-if input { font: inherit; padding: 2px 6px; width: 100%; min-width: 0; box-sizing: border-box; font-variant-numeric: tabular-nums; }
+  .ntp-grid input[type=number], .ntp-grid select { width: max-content; min-width: 5em; font: inherit; padding: 2px 6px; }
+  .net-pt { display: flex; gap: 4px 14px; white-space: nowrap; }
+  .net-pt label { color: var(--dim); }
+  .so-grid select, .so-grid input[type=number] { font: inherit; padding: 2px 4px; }
+  #in-grid { grid-template-columns: max-content repeat(var(--paths, 1), minmax(0, 18em)) max-content max-content; }
   .so-grid { display: grid; grid-template-columns: max-content max-content repeat(var(--paths, 1), minmax(0, 15em)); gap: 6px 14px; align-items: center; margin: 6px 0; }
   .so-grid .h { font-size: 11px; color: var(--dim); }
   .so-grid input[type=text] { font: inherit; padding: 2px 6px; width: 100%; min-width: 0; box-sizing: border-box; font-variant-numeric: tabular-nums; }
@@ -716,7 +724,7 @@
         <button type="button" role="tab" class="tab" id="tabb-analyzer" data-tab="analyzer" aria-controls="tab-analyzer">Analyzer</button>
         <button type="button" role="tab" class="tab" id="tabb-status" data-tab="status" aria-controls="tab-status">Status</button>
         <button type="button" role="tab" class="tab" id="tabb-clock" data-tab="clock" aria-controls="tab-clock">Clock</button>
-        <button type="button" role="tab" class="tab" id="tabb-nmos" data-tab="nmos" aria-controls="tab-nmos" hidden>NMOS</button>
+        <button type="button" role="tab" class="tab" id="tabb-nmos" data-tab="nmos" aria-controls="tab-nmos" hidden>2110 / NMOS</button>
         <button type="button" role="tab" class="tab" id="tabb-events" data-tab="events" aria-controls="tab-events">Events<span class="tab-count" id="ev-unread" hidden></span></button>
         <button type="button" role="tab" class="tab" id="tabb-generator" data-tab="generator" aria-controls="tab-generator" hidden>Generator</button>
       </div><span class="spacer"></span>
@@ -791,6 +799,54 @@
       </div>
     </section>
     <section class="card set-panel" id="tab-nmos" role="tabpanel" aria-labelledby="tabb-nmos" hidden>
+      <div id="net-error" class="ctl-note" style="color:var(--amber)" hidden></div>
+      <div id="nmos-lock"></div>
+      <div id="nmos-body">
+      <h3 class="gen-sub"><span data-help="net_interfaces">Network interfaces</span></h3>
+      <div class="net-if" id="net-if"></div>
+      <datalist id="net-found"></datalist>
+      <h3 class="gen-sub">PTP and streams</h3>
+      <div class="ntp-grid">
+        <label for="net-domain" data-help="net_domain">PTP domain</label><input type="number" id="net-domain" min="0" max="127" step="1" data-help="net_domain">
+        <label for="net-packing" data-help="net_packing">Video packing</label><select id="net-packing" data-help="net_packing"><option value="BPM">Block (BPM)</option><option value="GPM">General (GPM)</option></select>
+        <span data-help="net_pt">Payload types</span><span class="net-pt">
+          <label data-help="net_pt">Video <input type="number" id="net-pt-video" min="96" max="127" data-help="net_pt"></label>
+          <label data-help="net_pt">Audio <input type="number" id="net-pt-audio" min="96" max="127" data-help="net_pt"></label>
+          <label data-help="net_pt">Timecode <input type="number" id="net-pt-ancillary" min="96" max="127" data-help="net_pt"></label></span>
+      </div>
+      <h3 class="gen-sub">NMOS</h3>
+      <div class="ntp-grid">
+        <label for="net-nmos" data-help="net_nmos">Use NMOS</label><span><input type="checkbox" id="net-nmos" data-help="net_nmos"></span>
+        <label for="net-label" data-help="net_label">Name</label><input type="text" id="net-label" data-help="net_label" spellcheck="false" autocomplete="off">
+        <label for="net-address" data-help="net_address">This device's address</label><input type="text" id="net-address" placeholder="Automatic" data-help="net_address" spellcheck="false" autocomplete="off">
+        <label for="net-port" data-help="net_port">Port</label><input type="number" id="net-port" min="1" max="65535" data-help="net_port">
+        <label for="net-system" data-help="net_system">System server</label><input type="text" id="net-system" placeholder="None" data-help="net_system" spellcheck="false" autocomplete="off">
+      </div>
+      <div class="gen-actions">
+        <button type="button" class="ctl" id="net-config" data-help="net_config">Use config settings</button>
+        <span class="spacer"></span>
+        <button type="button" class="ctl" id="net-revert" data-help="g_revert" disabled>Revert</button>
+        <button type="button" class="ctl" id="net-save" data-help="net_save" disabled>Save</button>
+      </div>
+      <div id="net-msg" class="ctl-note"></div>
+      <div id="nmos-reg-box">
+      <h3 class="gen-sub">Registry address</h3>
+      <div class="ntp-grid">
+        <label for="nmos-url" data-help="nmos_url">Address</label><input type="text" id="nmos-url" data-help="nmos_url" spellcheck="false" autocomplete="off">
+      </div>
+      <div class="gen-actions"><button type="button" class="ctl" id="nmos-save" data-help="nmos_save">Save</button>
+        <button type="button" class="ctl" id="nmos-reset" data-help="nmos_reset">Reset</button></div>
+      <div id="nmos-msg" class="ctl-note"></div>
+      </div>
+      <h3 class="gen-sub"><span data-help="net_inputs">Inputs</span></h3>
+      <div class="so-grid" id="in-grid"></div>
+      <div class="gen-actions"><span class="spacer"></span>
+        <button type="button" class="ctl" id="in-revert" data-help="g_revert" disabled>Revert</button>
+        <button type="button" class="ctl" id="in-apply" data-help="in_apply" disabled>Connect</button>
+      </div>
+      <div id="in-msg" class="ctl-note"></div>
+      </div>
+      <div id="nmos-live">
       <h3 class="gen-sub">Registry</h3>
       <dl class="info set-info">
         <dt data-help="nmos_state">Registration</dt><dd id="nmos-state" data-help="nmos_state">–</dd>
@@ -800,18 +856,9 @@
         <dt data-help="nmos_refused">Refused</dt><dd id="nmos-refused" data-help="nmos_refused">–</dd>
         <dt data-help="nmos_system" id="nmos-system-l" hidden>System settings</dt><dd id="nmos-system" data-help="nmos_system" hidden>–</dd>
       </dl>
+      </div>
       <h3 class="gen-sub"><span data-help="nmos_connections">Connections</span></h3>
       <dl class="info set-info" id="nmos-ends"></dl>
-      <h3 class="gen-sub">Registry address</h3>
-      <div id="nmos-lock"></div>
-      <div id="nmos-body">
-      <div class="ntp-grid">
-        <label for="nmos-url" data-help="nmos_url">Address</label><input type="text" id="nmos-url" data-help="nmos_url" spellcheck="false" autocomplete="off">
-      </div>
-      <div class="gen-actions"><button type="button" class="ctl" id="nmos-save" data-help="nmos_save">Save</button>
-        <button type="button" class="ctl" id="nmos-reset" data-help="nmos_reset">Reset</button></div>
-      </div>
-      <div id="nmos-msg" class="ctl-note"></div>
     </section>
     <section class="card set-panel" id="tab-events" role="tabpanel" aria-labelledby="tabb-events" hidden>
 
@@ -941,12 +988,14 @@
           <button class="ctl" type="button" id="so-apply" data-help="so_apply" disabled>Apply</button>
         </div>
         <div id="so-msg" class="ctl-note"></div>
+        <div id="so-live">
         <h3 class="gen-sub">Registry</h3>
         <dl class="info set-info">
           <dt data-help="nmos_state">Registration</dt><dd id="so-state" data-help="nmos_state">–</dd>
           <dt data-help="nmos_registry">In use</dt><dd id="so-registry" data-help="nmos_registry">–</dd>
           <dt data-help="nmos_node">This device</dt><dd id="so-node" data-help="nmos_node">–</dd>
         </dl>
+        </div>
       </section>
       </div>
     </section>
@@ -2957,8 +3006,8 @@ async function ntpSend(method, body) {
 $("ntp-save").addEventListener("click", () => ntpSend("PUT", { ntp_server: $("ntp-primary").value.trim(), fallback_server: $("ntp-fallback").value.trim() }));
 $("ntp-reset").addEventListener("click", () => ntpSend("DELETE"));
 
-// NMOS (Settings › NMOS, and Generator › NMOS for the output): GET/PUT/DELETE
-// /api/nmos. The tabs are there when the config turns NMOS on; the state is read
+// The network (Settings › 2110 / NMOS, and Generator › NMOS for the output): GET/PUT/DELETE
+// /api/nmos. The tabs are there when the config has "network" or "nmos"; the state is read
 // once a second while one of them is open.
 let nmosTimer = 0;
 const nmosOpen = () => setDlg.open && (setTab === "nmos" || (setTab === "generator" && genTab === "streams"));
@@ -2972,12 +3021,26 @@ async function nmosLoad(fill) {
 }
 function nmosShow(d, fill) {
   const n = d.nmos;
-  $("tabb-nmos").hidden = !n.enabled;
-  const senders = n.enabled ? n.connections.filter((x) => x.sender) : [];
+  $("tabb-nmos").hidden = !d.network;
+  if (!d.network) { $("tabb-streams").hidden = true; return; }
+  const senders = n.connections.filter((x) => x.sender);
   $("tabb-streams").hidden = !senders.length;
-  if (!n.enabled) return;
   nmosPaths = n.paths;
+  $("nmos-live").hidden = $("so-live").hidden = $("nmos-reg-box").hidden = !n.enabled;
   if (fill && setTab === "nmos") { pwAccess = d.access; genGate(); }
+  $("net-error").hidden = !d.network.error;
+  $("net-error").textContent = d.network.error ? `Not in use yet: ${d.network.error}` : "";
+  netShow(d.network);
+  inputsShow(n.connections.filter((x) => !x.sender), n.paths);
+  if (senders.length) streamsShow(senders, n.paths);
+  $("nmos-ends").replaceChildren(...n.connections.flatMap((x) => {
+    const dt = document.createElement("dt"), dd = document.createElement("dd");
+    dt.textContent = x.label;
+    dd.textContent = !x.active ? (x.sender ? "Off" : "Not connected") : x.address;
+    dt.dataset.help = dd.dataset.help = "nmos_connections";
+    return [dt, dd];
+  }));
+  if (!n.enabled) return;
   const host = (u) => (u || "").replace("http://", "");
   if (fill) $("nmos-url").value = host(n.registry);
   $("nmos-state").textContent = { off: "No registry set", connecting: "Connecting…", registered: n.refused.length ? "Registered in part" : "Registered",
@@ -2991,18 +3054,10 @@ function nmosShow(d, fill) {
     $("nmos-system").textContent = y.error !== undefined ? "Not received" + (y.error ? ": " + y.error : "") : `${y.label ? y.label + ": " : ""}heartbeat every ${y.heartbeat_s} s, PTP domain ${y.ptp_domain}`;
     $("nmos-system").style.color = y.error ? "var(--amber)" : "";
   }
-  streamsShow(senders, n.paths);
   $("so-registry").textContent = $("nmos-registry").textContent = n.registry ? host(n.registry) + (n.api ? ` (IS-04 ${n.api})` : "") : "–";
   $("nmos-node").textContent = `${n.address}:${n.port}`;
   $("nmos-drops").textContent = n.drops;
   $("nmos-refused").textContent = n.refused.map((x) => `${x.label} (${x.type}): ${x.why}`).join("; ") || "None";
-  $("nmos-ends").replaceChildren(...n.connections.flatMap((x) => {
-    const dt = document.createElement("dt"), dd = document.createElement("dd");
-    dt.textContent = x.label;
-    dd.textContent = !x.active ? (x.sender ? "Off" : "Not connected") : x.address;
-    dt.dataset.help = dd.dataset.help = "nmos_connections";
-    return [dt, dd];
-  }));
   $("nmos-reset").title = n.configured.map(host).join(", ") || "none";
 }
 async function nmosSend(method, body) {
@@ -3014,6 +3069,113 @@ async function nmosSend(method, body) {
 }
 $("nmos-save").addEventListener("click", () => nmosSend("PUT", { registry: $("nmos-url").value.trim() }));
 $("nmos-reset").addEventListener("click", () => nmosSend("DELETE"));
+
+// The network's settings: one form, saved whole. What is being edited is left alone.
+const NET_IF = [["name", "Name", ["ens1f0", "ens1f1"]], ["ip", "IP address", ["192.0.2.11", "198.51.100.11"]], ["mask", "Subnet mask", ["255.255.255.0", "255.255.255.0"]], ["gateway", "Gateway", ["None", "None"]]];
+let netSaved = null;
+$("net-if").append(...["Network", ...NET_IF.map((c) => c[1])].map((t, i) => {
+  const h = document.createElement("span"); h.className = "h"; h.textContent = t; h.dataset.help = i ? "net_" + NET_IF[i - 1][0] : "net_interfaces"; return h;
+}), ...PATH_NAMES.flatMap((name, path) => {
+  const l = document.createElement("span"); l.textContent = name; l.dataset.help = "net_interfaces";
+  return [l, ...NET_IF.map(([key, title, hint]) => {
+    const t = document.createElement("input");
+    t.type = "text"; t.id = `net-${name}-${key}`; t.placeholder = hint[path]; t.spellcheck = false; t.autocomplete = "off"; t.dataset.help = "net_" + key;
+    t.setAttribute("aria-label", `${name} ${title}`);
+    if (key === "name") t.setAttribute("list", "net-found");
+    return t;
+  })];
+}));
+const netNumber = (id) => { const v = $(id).value.trim(); return v === "" ? null : Number(v); };
+function netRead() {
+  const rows = PATH_NAMES.map((p) => Object.fromEntries(NET_IF.map(([k]) => [k, $(`net-${p}-${k}`).value.trim()])));
+  while (rows.length && !Object.values(rows[rows.length - 1]).some(Boolean)) rows.pop();
+  return { network: { interfaces: rows, ptp: { domain: netNumber("net-domain") },
+      output: { packing: $("net-packing").value, payload_types: { video: netNumber("net-pt-video"), audio: netNumber("net-pt-audio"), ancillary: netNumber("net-pt-ancillary") } } },
+    nmos: { enabled: $("net-nmos").checked, label: $("net-label").value.trim(), address: $("net-address").value.trim(), port: netNumber("net-port"),
+      system: $("net-system").value.split(",").map((t) => t.trim()).filter(Boolean) } };
+}
+function netWrite(s) {
+  PATH_NAMES.forEach((p, i) => { for (const [k] of NET_IF) $(`net-${p}-${k}`).value = (s.network.interfaces[i] || {})[k] || ""; });
+  const o = s.network.output;
+  $("net-domain").value = s.network.ptp.domain; $("net-packing").value = o.packing;
+  for (const k of ["video", "audio", "ancillary"]) $("net-pt-" + k).value = o.payload_types[k];
+  $("net-nmos").checked = s.nmos.enabled; $("net-label").value = s.nmos.label; $("net-address").value = s.nmos.address;
+  $("net-port").value = s.nmos.port; $("net-system").value = s.nmos.system.join(", ");
+}
+let netShown = "";   // the form's text when it was last filled
+const netDirty = () => netSaved !== null && JSON.stringify(netRead()) !== netShown;
+function netButtons() { $("net-revert").disabled = $("net-save").disabled = !netDirty(); }
+function netShow(d, force) {
+  if (force || !netSaved || (!netDirty() && JSON.stringify(d.settings) !== JSON.stringify(netSaved))) {
+    netSaved = d.settings; netWrite(d.settings); netShown = JSON.stringify(netRead());
+    $("net-found").replaceChildren(...d.found.map((i) => { const o = document.createElement("option"); o.value = i.name; o.label = i.ip; return o; }));
+    if (!d.can_save) $("net-msg").textContent = "No settings file is configured: changes last until the analyzer restarts.";
+  }
+  netButtons();
+}
+async function netSend(settings, text) {
+  if (settings) settings.network.interfaces.forEach((i, n) => {
+    const was = (netSaved.network.interfaces || [])[n];
+    if (was && was.mac && was.name === i.name) i.mac = was.mac;
+  });
+  const d = await clockSend("PUT", { settings }, $("net-msg"), "api/nmos");
+  if (!d) return;
+  netShow(d.network, true);
+  nmosShow(d);
+  $("net-msg").textContent = text;
+}
+$("tab-nmos").addEventListener("input", (e) => { if (e.target.id.startsWith("net-")) { $("net-msg").textContent = ""; netButtons(); } });
+$("net-save").addEventListener("click", () => netSend(netRead(), "Saved."));
+$("net-config").addEventListener("click", () => netSend(null, "Back to the config file's settings."));
+$("net-revert").addEventListener("click", () => { netWrite(netSaved); $("net-msg").textContent = ""; netButtons(); });
+
+// Inputs, connected by hand. A controller can do the same.
+let inSaved = null;
+const inKey = (x) => `${x.input}/${x.kind}`;
+const inRead = () => [...$("in-grid").querySelectorAll("[data-row]")].map((l) => {
+  const all = [...$("in-grid").querySelectorAll(`[data-of="${l.dataset.row}"]`)], [input, kind] = l.dataset.row.split("/");
+  const x = { input: Number(input), kind, to: all.filter((t) => t.type === "text").map((t) => t.value.trim().replace(/\s+/g, " ")) };
+  if (kind === "audio") { x.channels = Number(all.find((t) => t.type === "number").value); x.bits = Number(all.find((t) => t.tagName === "SELECT").value); }
+  return x;
+});
+const inDirty = () => inSaved !== null && JSON.stringify(inRead()) !== JSON.stringify(inSaved);
+function inButtons() { $("in-revert").disabled = $("in-apply").disabled = !inDirty(); }
+function inputsShow(list, paths, force) {
+  const now = list.map((x) => ({ input: x.input, kind: x.kind, to: x.to, ...(x.kind === "audio" ? { channels: x.channels || 16, bits: x.bits || 24 } : {}) }));
+  if (!force && inSaved && (inDirty() || JSON.stringify(now) === JSON.stringify(inSaved))) { inSaved = now; inButtons(); return; }
+  inSaved = now;
+  const g = $("in-grid"), head = (t, key) => { const h = document.createElement("span"); h.className = "h"; h.textContent = t; if (key) h.dataset.help = key; return h; };
+  g.style.setProperty("--paths", paths);
+  g.replaceChildren(head("Stream", "net_inputs"), ...(paths > 1 ? PATH_NAMES.slice(0, paths) : ["Address"]).map((t) => head(t, "in_address")), head("Channels", "in_channels"), head("Bits", "in_bits"));
+  for (const x of now) {
+    const l = document.createElement("span"), row = inKey(x), title = `Input ${x.input} ${STREAM_NAMES[x.kind].toLowerCase()}`;
+    l.textContent = title; l.dataset.row = row; l.dataset.help = "net_inputs";
+    g.append(l, ...x.to.map((a, i) => {
+      const t = document.createElement("input");
+      t.type = "text"; t.value = a; t.dataset.of = row; t.placeholder = "Not connected"; t.spellcheck = false; t.autocomplete = "off"; t.dataset.help = "in_address";
+      t.setAttribute("aria-label", `${title} ${paths > 1 ? PATH_NAMES[i] : "address"}`);
+      return t;
+    }));
+    if (x.kind !== "audio") { g.append(head(""), head("")); continue; }
+    const c = document.createElement("input"), b = document.createElement("select");
+    c.type = "number"; c.min = 1; c.max = 64; c.value = x.channels; c.dataset.of = row; c.dataset.help = "in_channels"; c.setAttribute("aria-label", `${title} channels`);
+    for (const v of [24, 16]) b.add(new Option(String(v), v));
+    b.value = x.bits; b.dataset.of = row; b.dataset.help = "in_bits"; b.setAttribute("aria-label", `${title} bits`);
+    g.append(c, b);
+  }
+  inButtons();
+}
+$("in-grid").addEventListener("input", () => { $("in-msg").textContent = ""; inButtons(); });
+$("in-revert").addEventListener("click", () => { const x = inSaved; inSaved = null; inputsShow(x.map((y) => ({ ...y })), nmosPaths, true); $("in-msg").textContent = ""; });
+$("in-apply").addEventListener("click", async () => {
+  // Only what was changed: the others keep what a controller gave them.
+  const input = inRead().filter((x, i) => JSON.stringify(x) !== JSON.stringify(inSaved[i]));
+  const d = await clockSend("PUT", { input }, $("in-msg"), "api/nmos");
+  if (!d) return;
+  inputsShow(d.nmos.connections.filter((x) => !x.sender), d.nmos.paths, true);
+  nmosShow(d);
+  $("in-msg").textContent = input.every((x) => x.to.every((t) => !t)) ? "Disconnected." : "Connected.";
+});
 
 // Generator › NMOS: where each stream of the output goes, by network path. What
 // is being edited stays as it is when a controller changes something meanwhile.
@@ -3039,7 +3201,7 @@ function streamsShow(list, paths, force) {
       const t = document.createElement("input");
       t.type = "text"; t.value = a; t.dataset.kind = x.kind; t.placeholder = paths > 1 ? "Not sent" : ""; t.spellcheck = false; t.autocomplete = "off";
       t.setAttribute("aria-label", `${name.textContent} ${paths > 1 ? PATH_NAMES[i] : "address"}`);
-      return tipOn(t, "so_address", `The config file says ${x.configured_to[i]}`);
+      return tipOn(t, "so_address", x.configured_to[i] ? `The config file says ${x.configured_to[i]}` : "The config file has none");
     }));
   }
   soButtons();
@@ -3451,7 +3613,7 @@ const TIPS = {
   jam_time: ["Jam sync time", `The time of day when the generator's timecode is set to the exact time. Drop-frame timecode gains a few frames a day, so house timecode is set again once a day as well. Use the jam sync time of your house timecode, and the two agree all day. It is local time by this PC's clock, normally 00:00.`],
   jam_save: ["Save", `Keeps this time, also when the analyzer restarts. A running timecode follows at once and can jump by a few frames. The picture, the sound and the readings do not change.`],
   ntp_reset: ["Reset", `Goes back to the servers in the config file.`],
-  // Settings › NMOS
+  // Settings › 2110 / NMOS
   nmos_state: ["Registration", `Whether the plant's NMOS registry has this analyzer on its list, which is how controllers find it. It should read “Registered” within a few seconds of starting. “Registered in part” means the registry did not take everything, and Refused shows what.
     If it says “Not registered”, check the address, the registry and the network to it. Connections that are already made keep working either way.`],
   nmos_registry: ["Registry in use", `The registry the analyzer is registered with or trying to reach, and the version of IS-04 they speak. With more than one in the config file, it moves on to the next when one stops answering.`],
@@ -3460,6 +3622,27 @@ const TIPS = {
   nmos_refused: ["Refused", `What the registry did not accept, with its own words for the reason. It should say None. The analyzer sends a refused part again a few times and keeps the rest registered.`],
   nmos_system: ["System settings", `What the plant's system server (IS-09) tells every device: how often to report to the registry, and the PTP domain. The analyzer asks once when it starts. If it says “Not received”, it asks again by itself and uses the usual 5 s meanwhile.`],
   nmos_connections: ["Connections", `The multicast address each input listens to and the output sends to, as set by the NMOS controller. With a red and a blue network there are two. An input that is not connected receives nothing. Connecting an input to another source clears its readings; making the same connection again does not.`],
+  net_interfaces: ["Network interfaces", `The ports of the network card that carry picture and sound. Red is the first network and Blue the second, which takes over without a break when the other fails. Leave Blue empty while there is only one network. This web page and NMOS can be on another port of the PC.`],
+  net_name: ["Name", `The name of the port on this PC, for example ens1f0. The list shows the ports that Linux knows.`],
+  net_ip: ["IP address", `The address of this port on the media network, for example 192.0.2.11. No other device may use the same one. Ask your network team for it.`],
+  net_mask: ["Subnet mask", `Which addresses belong to the same network, given together with the IP address, for example 255.255.255.0.`],
+  net_gateway: ["Gateway", `The router of the media network. It must be in the same network as the IP address. Leave it blank if the network has none.`],
+  net_domain: ["PTP domain", `The number of the PTP clock group the analyzer listens to, from 0 to 127. It must be the one your grandmaster uses, or the analyzer finds no PTP clock.`],
+  net_packing: ["Video packing", `How the picture the generator sends is cut into packets. Block is the usual choice. General is for a receiver that asks for it. It changes nothing for the inputs, which take both.`],
+  net_pt: ["Payload types", `The number each packet carries to say what it holds, from 96 to 127, usually 96 for video, 97 for audio and 100 for timecode. Receivers read it from the SDP, so change it only for one that expects a fixed number.`],
+  net_nmos: ["Use NMOS", `Lets the plant's NMOS controller find the analyzer and connect its inputs and output. When it is off, everything is connected by hand here and under Generator. Connections stay as they are when you change it.`],
+  net_label: ["Name", `What controllers call this analyzer. Give each analyzer its own name if there is more than one.`],
+  net_address: ["This device's address", `The address where the registry and controllers reach the analyzer, normally that of the PC's own network port and not of the media ports. Leave it blank to use the one that leads to the registry.`],
+  net_port: ["Port", `The port where controllers reach the analyzer, normally 3212. A firewall must let it through.`],
+  net_system: ["System server", `The address and port of the plant's NMOS system server (IS-09), which tells devices how often to report and which PTP domain to use. Leave it blank if there is none. Separate two with a comma.`],
+  net_save: ["Save", `Uses these settings from now on and keeps them when the analyzer restarts. Connections stay as they are. NMOS registers again if its settings or the interfaces changed.`],
+  net_config: ["Use config settings", `Drops what was saved here and goes back to the config file.`],
+  net_inputs: ["Inputs", `What each input listens to. An NMOS controller sets this when it connects an input, and you can enter it here instead. The last change counts, and it is kept when the analyzer restarts.`],
+  in_address: ["Address", `The multicast address and port of the stream, for example 239.1.1.1:5004. If your network needs the sender's own address too, add it: 239.1.1.1:5004 from 192.0.2.20. Leave it blank to listen to nothing. With a red and a blue network, enter both addresses of the same source.
+    A new address is another source, so the readings start again.`],
+  in_channels: ["Channels", `How many channels the sound stream has, from 1 to 64. It must be the sender's number, because the packets do not say it, and a wrong one mixes the channels up. A controller fills it in by itself.`],
+  in_bits: ["Bits", `Whether the sound has 24 or 16 bits a sample. It must be what the sender uses, normally 24.`],
+  in_apply: ["Connect", `Listens to these addresses from now on. Only the streams you changed are connected anew.`],
   nmos_url: ["Registry address", `The address and port of the NMOS registry, for example 192.0.2.10:8080. Leave it blank to register with none.`],
   nmos_save: ["Save", `Moves to this registry now and keeps it when the analyzer restarts. The connections do not change.`],
   nmos_reset: ["Reset", `Goes back to the registry in the config file.`],
@@ -3475,14 +3658,14 @@ const TIPS = {
   // Generator password
   pw_asked: ["Security question", `The question chosen for this password. Answer it to set a new one.`],
   pw_current: ["Current password", `The generator password in use now.`],
-  pw_new: ["Password", `Unlocks the generator settings, the clock and NMOS settings and the channel names in this browser tab. Everything else on the page is open to everyone.`],
+  pw_new: ["Password", `Unlocks the generator settings, the clock and network settings and the channel names in this browser tab. Everything else on the page is open to everyone.`],
   pw_again: ["Repeat password", `The same password again, to catch typing mistakes.`],
   pw_question: ["Security question", `What Forgot password will ask. Anyone who opens this page can read it, so do not put the answer in it.`],
   pw_answer: ["Answer", `The answer to the security question. Upper and lower case do not matter.`],
   pw_forgot: ["Forgot password", `Sets a new password after you answer the security question.`],
   pw_setq: ["Security question", `Changes the question and answer used by Forgot password.`],
   pw_change: ["Change password", `Replaces the generator password. You need the current one.`],
-  pw_lock: ["Lock", `Locks the generator settings, the clock and NMOS settings and the channel names in this browser tab. The generator keeps running as it is.`],
+  pw_lock: ["Lock", `Locks the generator settings, the clock and network settings and the channel names in this browser tab. The generator keeps running as it is.`],
   // Generator › Text
   g_canvas: ["Text layout", `The text on the generated picture. Drag a line to move it, or a corner to resize it. It snaps to centers; hold Shift to place it freely.
     Keep text clear of the clock and the QR code, because covering them can disturb the timing. The picture changes when you save.`],

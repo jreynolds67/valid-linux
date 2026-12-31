@@ -57,6 +57,7 @@ struct Format {                            // of pictures; the rate is of whole 
 
 struct ReceiverConfig {
     std::string key;                       // names it in state_file: "input1/video"
+    int input = 0;                         // its number, for the page
     std::string label, group;              // group: the input, "Input 1"
     net::Essence essence = net::Essence::Video;
     std::shared_ptr<net::Route> route;
@@ -68,11 +69,12 @@ struct SenderConfig {
     net::Essence essence = net::Essence::Video;
     std::shared_ptr<net::Route> route;
     // Where it sends until a controller says otherwise, and for "auto": a group
-    // and a port for each path.
+    // and a port for each path; a group of "": none until one is given.
     std::vector<std::pair<std::string, int>> to;
     // Video and ancillary.
     Format format;
     std::string packing = "2110BPM", sender_type = "2110TPN";
+    int payload_type = 96;
     // Audio: L24 at 48 kHz.
     int channels = 0;
     double ptime_ms = 0.125;
@@ -101,6 +103,7 @@ struct System {
 
 struct Options {
     std::string label = "VALID";
+    bool serve = true;                     // false: no APIs and no registry; only keeps the connections, and changes them for the page
     std::string host = "0.0.0.0";          // to listen on
     int port = 3212;                       // 0: any free one (tests)
     std::string address;                   // where others reach the Node; empty: this machine's address towards the registry
@@ -147,6 +150,11 @@ public:
     // an address for each path, "" for a path it is not sent on. nullptr: where the
     // config says. Throws std::invalid_argument, and then nothing has changed.
     void set_output(const json::Value* list, const std::string& peer);
+    // Connects inputs without a controller: a list of {"input": 1, "kind":
+    // "video" | "audio", "to": ["group:port", "group:port from source", ""]}, an
+    // address for each path; all "": disconnected. Sound also has "channels" (16)
+    // and "bits" (24), which its packets do not say. Throws likewise.
+    void set_input(const json::Value& list, const std::string& peer);
     // For the page: the registry's state and what is connected.
     std::string status_json() const;
 
@@ -212,7 +220,7 @@ private:
     void activate(End& e, const std::string& mode, const std::optional<std::string>& requested, const std::string& peer);
     void apply(End& e);
     static std::string where(const End& e);
-    static std::string target(const Params& p);   // of a Sender
+    static std::string target(const Params& p);   // of a Sender; "": no address
     void take_file(End& e, Settings& s) const;
     json::Value settings_json(const End& e, const Settings& s, const Activation& a) const;
     json::Value constraints(const End& e) const;

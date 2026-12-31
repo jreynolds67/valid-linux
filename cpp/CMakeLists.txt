@@ -55,6 +55,8 @@ add_library(valid_core
   src/source.cpp
   src/calibration.cpp
   src/service.cpp
+  src/network.cpp
+  src/net/settings.cpp
   src/logfile.cpp
   src/log_writer.cpp
   src/web.cpp

@@ -37,19 +37,24 @@
 //              "controls": { "enabled": true } },
 //     "generator": { "enabled": true, "text_file": "generator_text.json",
 //                    "fonts_dir": "fonts" },
-//     "nmos": { "enabled": true, "registry": "192.0.2.10:8080",
-//               "output_video": "233.252.0.1:5004", "output_audio": "233.252.0.2:5004" }
+//     "network": { "interfaces": [ { "name": "ens1f0", "ip": "192.0.2.11", "mask": "255.255.255.0" } ],
+//                  "ptp": { "domain": 0 },
+//                  "output": { "video": "233.252.0.1:5004", "audio": "233.252.0.2:5004",
+//                              "ancillary": "233.252.0.3:5004" } },
+//     "nmos": { "enabled": true, "registry": "192.0.2.10:8080" }
 //   }
 //
-// "nmos" registers the inputs on device "sim-output" and the output with an
-// NMOS registry (nmos/node.hpp). A controller then decides what they are
-// connected to: an input that never was connected hears nothing. "registry"
-// may be a list, best first; output_video and output_audio are the multicast
-// addresses the output sends to until a controller gives others. Also:
+// With "network" or "nmos" the inputs on device "sim-output" and the output have
+// addresses: an input that never was connected hears nothing, and the output goes
+// to those of "output" until it is given others (on the page or by a controller).
+// A second interface is blue (ST 2022-7), and then each address is a list of two.
+// Also in "network": "settings_file" (network_settings.json), where the page
+// keeps what is entered there, which wins over both objects; "gateway" and "mac"
+// of an interface; "packing" ("BPM" or "GPM") and "payload_types" of the output.
+// "nmos" registers them with an NMOS registry (nmos/node.hpp), and a controller
+// decides what they are connected to. "registry" may be a list, best first. Also:
 // "port" (3212), "host", "address", "label", "state_file"
-// (nmos_state.json), "output_ancillary" (the timecode), "system" (IS-09), and
-// "interface": two of them are red and blue (ST 2022-7), and then each output_
-// setting is a list of two.
+// (nmos_state.json), "system" (IS-09).
 //
 // "mode" AUTO (default) runs the VALID reader and the MatchBox Glass reader
 // (glass.hpp: a phone held in front of a camera) on the same input and
@@ -101,6 +106,7 @@
 #include "valid/live.hpp"
 #include "valid/net/stamp_check.hpp"
 #include "valid/net/route.hpp"
+#include "valid/net/settings.hpp"
 #include "valid/nmos/node.hpp"
 #include "valid/gen/generator.hpp"
 #include "valid/source.hpp"
@@ -156,9 +162,12 @@ struct Config {
     gen::GeneratorConfig output_generator;
     std::shared_ptr<net::Route> output_route;   // where NMOS lets it send; null: no addresses
 
-    // "nmos": with its senders and receivers filled in.
-    bool nmos_enabled = false;
-    nmos::Options nmos;
+    // "network" and "nmos", or what the page saved over them (network.hpp).
+    bool network_enabled = false;               // either is in the config: ports follow the routes
+    net::Settings network, network_config;      // in use at the start; as the config has them
+    std::string network_file;                   // what the page saves; "": nothing is kept
+    std::array<std::vector<std::pair<std::string, int>>, net::kEssences> output_to;   // the config's addresses, red and blue
+    nmos::Options nmos;                         // node_options(*this, network)
 
     std::string mode = "AUTO";  // "AUTO" | "VALID" | "GLASS"
     double glass_distance_m = 0, glass_shutter_fraction = 0.5;
