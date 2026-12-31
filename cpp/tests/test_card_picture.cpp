@@ -258,7 +258,7 @@ int main(int argc, char** argv) {
     const std::string which = argc > 1 ? argv[1] : "made";
     if (which == "recorded") {
         int files = 0;
-        if (argc > 2)
+        if (argc > 2 && std::filesystem::is_directory(argv[2]))
             for (const auto& e : std::filesystem::directory_iterator(argv[2]))
                 if (e.path().extension() == ".pcap" && e.file_size() > 10000000) { recorded(e.path()); ++files; }
         if (files == 0) { std::printf("skipped: no recordings\n"); return 77; }
