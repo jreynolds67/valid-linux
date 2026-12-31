@@ -275,7 +275,7 @@ Config load_config(const std::string& path) {
         } else if (x.type == "generator") {
             // The in-app loopback: generator output straight into the reader.
             if (in_list.size() > 1)
-                throw std::runtime_error(path + ": the in-app loopback input works alone; for two inputs use \"output\" "
+                throw std::runtime_error(path + ": the in-app loopback input works alone; for several inputs use \"output\" "
                                          "of type \"st2110\" with inputs on device \"sim-output\"");
             x.generator = parse_generator(*in, base, path + ": " + where);
             x.realtime = get_bool(*in, "realtime", true, path);
@@ -634,7 +634,7 @@ struct Bell {
     std::condition_variable cv;
 };
 
-// Two inputs: units measured but not finished by the service thread, at most
+// Several inputs: units measured but not finished by the service thread, at most
 // (a frame and its sound are two: 1 s of input at 59.94). The reader waits
 // beyond that, and its capture queue takes the rest.
 constexpr std::size_t kMeasuredAhead = 120;
@@ -645,7 +645,7 @@ constexpr double kSnapshotIntervalS = 0.1;
 // measured all the time): its source and capture queue, profile and K_cal,
 // readers, QR sources, UTC timeline and watchdog.
 //
-// With two inputs each is measured on a thread of its own (start_reader), so
+// With several inputs each is measured on a thread of its own (start_reader), so
 // that neither ever waits for the other. The reader (`an`) is then that thread's
 // alone: the service thread sends commands (on_reader) and reads what comes
 // back (take_measured, snapshot).
@@ -886,7 +886,7 @@ double queued_bytes_per_s(const profile::InputFormat& f) {
 constexpr double kLatencySlackMs = 2.0;
 // Asks each card for its ST 2110 state about once a second, on a thread of
 // its own: a driver call per value and flow, which must not hold up the
-// measuring of either input. For display and the log only.
+// measuring of any input. For display and the log only.
 class IpPoller {
 public:
     explicit IpPoller(std::vector<const source::Source*> srcs) : srcs_(std::move(srcs)), latest_(srcs_.size()) {
@@ -1758,11 +1758,11 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
             throw std::runtime_error(input_name(l) + "analysis failed " + std::to_string(kMaxAnalysisErrors) +
                                      " times within 60 s; last: " + what);
     };
-    // One input keeps its last state at the end, as before; with two, an
+    // One input keeps its last state at the end, as before; with several, an
     // input that has ended says so ("ENDED").
     // Each input's status goes out at intervals of its own stream time. Its
-    // page also shows the other input's Video Timing, so an ended one's is
-    // sent along with the one still running.
+    // page also shows the other inputs' Video Timing, so an ended one's is
+    // sent along with those still running.
     auto timers = [&](Lane& l, bool measured) {
         if (l.stream_t >= l.next_status) {
             write(status(l, false), "status_log");
@@ -1935,7 +1935,7 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         // With one input every unit is measured and finished here, one at a
         // time. With more, each is measured on its own thread and finished
         // here: an input whose analysis takes long, or starts again, holds up
-        // neither the other one nor the page.
+        // neither the others nor the page.
         Bell bell;
         struct StopReaders {   // before the bell goes
             std::vector<std::unique_ptr<Lane>>* lanes;

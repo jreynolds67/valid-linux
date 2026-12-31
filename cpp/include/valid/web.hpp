@@ -3,7 +3,7 @@
 // Dependency-free HTTP/1.1 over plain sockets (POSIX or Winsock), one
 // background thread, plus one per input that encodes its preview.
 //
-// With two inputs every browser picks the one it looks at: status, events,
+// With several inputs every browser picks the one it looks at: status, events,
 // preview and Listen take ?input=N (1 is the default, and stands in for an
 // input that does not exist). What is not about one input goes to everyone.
 //
