@@ -364,8 +364,10 @@ set_tests_properties(source_switch PROPERTIES RUN_SERIAL TRUE)
 
 add_executable(test_four_inputs tests/test_four_inputs.cpp)
 target_link_libraries(test_four_inputs PRIVATE valid_core)
-add_test(NAME four_inputs COMMAND test_four_inputs "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles")
-set_tests_properties(four_inputs PROPERTIES RUN_SERIAL TRUE)   # in real time
+foreach(case readings timing)
+  add_test(NAME four_inputs_${case} COMMAND test_four_inputs "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles" ${case})
+endforeach()
+set_tests_properties(four_inputs_timing PROPERTIES RUN_SERIAL TRUE)   # in real time
 
 add_executable(test_playout tests/test_playout.cpp)
 target_link_libraries(test_playout PRIVATE valid_core)
