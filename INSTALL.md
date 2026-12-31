@@ -1,11 +1,11 @@
 # Install and run
 
 The product is one C++20 program, `valid` (in `cpp/`): the measurement
-service with its built-in web UI, ST 2110 input and output (simulated so far),
+service with its built-in web UI, ST 2110 input and output,
 file analysis and the generator. **Linux is the target**, with a plain network
 card. It also builds and passes the tests on Windows and macOS. How to start
 VALID at boot on Linux is under "Start at boot and restart on failure"; what
-the network card needs is written when the card is in.
+the network card needs is in `deploy/linux/card/README.md`.
 
 The retired Python code is kept, frozen, in `python_deprecated/`. It is only
 needed to export the C++ acceptance vectors (see "Tests" below) and for the
@@ -138,8 +138,9 @@ the examples. To try it without a card:
 - `log.stdout` is not used here. Set `log.file`, or no readings are kept.
 - A program that hangs without ending is not started again.
 - In the PC's BIOS, set it to power on after a power cut.
-- What the network card needs from the service (memory, access to the
-  card) is not in it yet.
+- With a network card in the configuration it also gets what that needs (memory,
+  access to the card): [deploy/linux/card/README.md](deploy/linux/card/README.md),
+  not tried on a card yet.
 
 `sudo deploy/linux/test_install.sh` checks all this on a machine without
 VALID, and removes it again. GitHub runs it when these files change.

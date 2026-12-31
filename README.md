@@ -5,7 +5,8 @@ VALID/GLITS-family test signals and Hitomi Matchbox Glass camera feeds, over
 SMPTE ST 2110.
 
 This is the Linux version, for a plain network card. The network input and
-output are simulated so far; the real card comes next. The version for a
+output have run on a simulated network and over a virtual cable so far; the real
+card comes next. The version for a
 Blackmagic DeckLink on Windows is
 [validanalyzer](https://github.com/jreynolds67/validanalyzer), and what that
 card taught is in [`docs/DECKLINK_FINDINGS.md`](docs/DECKLINK_FINDINGS.md).
@@ -34,7 +35,7 @@ The reference material is a 720p59.94 capture and two 1080p re-renders of it
 |---|---|
 | M2 characterization — audio | Done. Reproduces the spec's frequency table, cycle period, gap geometry and leg assignment from the reference recording. |
 | M2 characterization — video | Done. Auto-acquires clock geometry, detects the flash vertex, tracks the hand at 1.5000°/frame, and verifies the §3.4 decode rule to 0.47 ms. |
-| M1 capture | ST 2110 receiver (`cpp/src/net`), with a simulated network: sound and pictures placed by their RTP numbers and timestamps, lost sound marked, format changes followed, 1080i by field. No real network card yet. |
+| M1 capture | ST 2110 receiver (`cpp/src/net`), with a simulated network: sound and pictures placed by their RTP numbers and timestamps, lost sound marked, format changes followed, 1080i by field. The Intel E830 network card (`net/card.hpp`) is written and tried over a virtual cable, not on a card yet. |
 | M3 decoders — Python reference | Done and **frozen** (2026-12-05, spec §5.2c). Kept as the oracle for the C++ port and as the file toolkit; not extended further. |
 | User interface | Web UI served by `valid run` (spec §9.1–9.2): live channel view, events, UNCAL handling, live preview with geometry overlay, and a controls framework (restart, log marker, coherence reference), with every page choosing its own input. The Python desktop GUI (`python_deprecated/filemode/gui`) is retired. |
 | File input mode | Done in C++ (`valid run` with a file input, `valid analyze`). The Python file tools are kept, frozen, in `python_deprecated/filemode/`. |
@@ -45,7 +46,9 @@ The reference material is a 720p59.94 capture and two 1080p re-renders of it
 
 ### Known issues and next steps
 
-- **No real network card yet.** Input and output run on a simulated network.
+- **Not tried on a real network card yet.** The code for it (Intel E830: receiving, sending,
+  PTP) has only run over a virtual cable. What that can't show is listed in
+  [deploy/linux/card/README.md](deploy/linux/card/README.md).
 - **Not calibrated.** Every reading is raw until `K_cal` is measured.
 - **No long run yet.** The 24 h soak (spec §11 item 1) is still to do.
 - **Brief NO TONE on channels 13 and 15 after a file loop.** Seen once.
@@ -64,7 +67,7 @@ Next steps (not yet prioritized):
 
 1. **`valid calibrate`**: measure and store K_cal per format and input type,
    with a web UI page, so the UI shows real offsets instead of UNCAL.
-2. **The real network card**: receiving, then sending, against the PTP clock.
+2. **The real network card**: receiving, then sending, against the PTP clock, by the list in `deploy/linux/card/README.md`.
 3. **A long run**, a day or more, one, two and four inputs.
 
 ## Setup
@@ -171,7 +174,7 @@ The rest, with their defaults:
 | `log.retention_days`, `log.max_file_mb` | 30, 256 | When old logs are deleted (0: never) and when a file is closed early. See INSTALL. |
 | `clock.ntp_server`, `clock.fallback_server` | `time.nist.gov`, `time.google.com` | Time servers for Latency and the QR code; `""` turns one off. Servers saved on the page win. |
 | `clock.interval_s`, `clock.max_delay_ms` | 64, 250 | How often they are asked, and the slowest answer that is used. |
-| `network.ptp.device` | none | The network card whose PTP clock UTC is taken from, ahead of the time servers. So far only `"sim"`, a simulated one. |
+| `network.ptp.device` | none | The network card whose PTP clock UTC is taken from, ahead of the time servers. `"card"`, or `"sim"`, a simulated one. With an input or the output on the card it is `"card"` by itself. |
 | `network.ptp.poll_s`, `window_s`, `lock_ns`, `silent_s`, `steady_s`, `hold_ppm` | 0.25, 30, 1000, 5, 2, 1 | Limits for trusting the card's clock (`cpp/include/valid/ptp.hpp`). Provisional: not tried on a card yet. |
 | `network.stamp_check.limit_us` | 0 | A move of the packets' timestamps by more than this is said in the log. 0: learned from how steady they are at first. |
 | `network.stamp_check.window_s`, `learn`, `times`, `least_card_us`, `least_us` | 1, 10, 4, 25, 500 | How that is learned (`cpp/include/valid/net/stamp_check.hpp`). Provisional too. |
@@ -195,15 +198,15 @@ The rest, with their defaults:
 generator of its own. `config/valid.st2110-loop.example.json` sends VALID's
 own output on the simulated network (`"output": {"type": "st2110", "device": "sim"}`)
 and reads it back (`"input": {"type": "st2110", "device": "sim-output"}`).
-A real network card comes later.
+For the network card the device is `card`, for inputs, the output and the clock:
+[deploy/linux/card/README.md](deploy/linux/card/README.md).
 
 The output takes the same generator settings as the loopback input.
 
 ### Network and NMOS
 
 A `"network"` or `"nmos"` object in the config (`config/valid.nmos.example.json`,
-or an empty one) gives the output and the inputs on device `sim-output` addresses,
-so far on the simulated network. Everything but the output's first addresses can
+or an empty one) gives the output and the inputs on device `card` or `sim-output` addresses. Everything but the output's first addresses can
 be entered in Settings › 2110 / NMOS, behind the generator password: the network
 interfaces with their IP addresses, the PTP domain, the stream settings, NMOS, and
 what each input listens to. Where the output sends is in Generator › NMOS. What
@@ -220,6 +223,7 @@ is saved on the page wins over the config and is kept in `settings_file`;
 | `output.packing` | `BPM` | Packing of the output's video, `BPM` or `GPM`. |
 | `output.payload_types` | 96, 97, 100 | `{"video": 96, "audio": 97, "ancillary": 100}`, all different, 96 to 127. |
 | `settings_file` | `network_settings.json` | What is saved on the page. |
+| `card` | | How the network card is driven: [deploy/linux/card/README.md](deploy/linux/card/README.md). |
 
 An input's address is `233.252.0.1:5004`, or `233.252.0.1:5004 from 192.0.2.20`
 for one sender only. For sound the number of channels and bits must be the
@@ -349,7 +353,7 @@ The time comes from the network card's PTP clock while that is locked, and from
 the time servers otherwise. When PTP is lost, VALID goes on from it with a
 growing margin of error until the time servers are the better source. `clock` in
 the status says which is in use (`from`: `ptp`, `ptp_held`, `ntp` or `os`), and
-the log says when it changes. So far this runs on a simulated PTP clock only.
+the log says when it changes. So far this has run on simulated PTP clocks only.
 
 **Packets.** A sound packet does not say how many channels it has. The input
 takes that from the sender's SDP, checks it against the packets' sizes and

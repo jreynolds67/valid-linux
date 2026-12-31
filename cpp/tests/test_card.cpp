@@ -2,7 +2,8 @@
 // (net/card.hpp), between two network ports of Linux that are joined by a cable
 // of software (tests/card_cable.sh makes them, and the huge pages).
 //
-//   test_card <profiles dir> loop FORMAT [GPM] | timecode FORMAT | connect FORMAT | readings FORMAT | master
+//   test_card <profiles dir> loop FORMAT [GPM] | timecode FORMAT | connect FORMAT | readings FORMAT | master |
+//             program <valid>
 //
 //  loop      every picture and sample that is sent comes in as it was made, at
 //            its own time, over both paths at once (one each way).
@@ -14,6 +15,7 @@
 //  master    the grandmaster falls silent: the clock goes to the next best, the
 //            output starts anew when that one's time is another, and readings are
 //            right before and after.
+//  program   `valid run` with all of it, set up by its configuration and its page.
 //
 // What this cannot show: such ports have no clock and time nothing. Arrival times,
 // PTP to the nanosecond and the spacing of packets are the card's own.
@@ -26,14 +28,22 @@
 #include "valid/net/card.hpp"
 #include "valid/net/card_picture.hpp"
 #include "valid/playout/v210.hpp"
+#include "valid/nmos/http.hpp"
 #include "valid/profile.hpp"
 #include "valid/utc.hpp"
 
+#include <sys/wait.h>
+
 #include <algorithm>
 #include <cmath>
+#include <csignal>
 #include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -229,7 +239,7 @@ void loop(const char* format, const char* packing) {
             second_pictures += u.kind == source::Unit::Kind::Frame;
         }
     });
-    Feeder feed(g, rig.card->output(route(true, true), rig.settings));
+    Feeder feed(g, rig.card->output(route(true, true), std::make_shared<net::SendFormat>(rig.settings)));
     const int W = g.format.width, H = g.format.height, fields = g.format.fields();
     const long rb = playout::v210_row_bytes(W);
     std::vector<std::uint8_t> v210(static_cast<std::size_t>(rb) * H), luma(static_cast<std::size_t>(W) * H);
@@ -346,7 +356,7 @@ void timecode_(const char* format) {
     gen::GeneratorConfig g;
     g.format = gen::find_format(format);
     Tap pictures("239.77.0.1", 5004), sound("239.77.0.2", 5004), anc("239.77.0.3", 5004);
-    Feeder feed(g, rig.card->output(route(true, false), rig.settings), true);
+    Feeder feed(g, rig.card->output(route(true, false), std::make_shared<net::SendFormat>(rig.settings)), true);
     feed.go();
     std::this_thread::sleep_for(4s);
     feed.stop();
@@ -469,7 +479,7 @@ private:
 std::unique_ptr<playout::GeneratorOutput> generator(Rig& rig, const gen::GeneratorConfig& g, std::shared_ptr<net::Route> to) {
     playout::PlayoutOptions o;
     o.name = "network card";
-    o.open = [&rig, to] { return rig.card->output(to, rig.settings); };
+    o.open = [&rig, to] { return rig.card->output(to, std::make_shared<net::SendFormat>(rig.settings)); };
     return std::make_unique<playout::GeneratorOutput>(g, o);
 }
 
@@ -599,6 +609,82 @@ void master(const std::string& dir) {
     CHECK(between.locked == 0 || (between.lo > want.lo - 1e-4 && between.hi < want.hi + 1e-4));   // none wrong on the way
 }
 
+// `valid run` itself: its configuration, its page, its end.
+void program(const std::string& dir, const std::string& binary) {
+    SimGrandmaster::Options m;
+    m.interface = kB;
+    m.ip = kIpB;
+    m.epoch_tai_ns = utc::system_ns() + utc::kTaiMinusUtcNs;
+    m.from_ns = SimGrandmaster::mono();
+    const SimGrandmaster master(m);
+    char at[] = "/tmp/valid_card_XXXXXX";
+    if (!mkdtemp(at)) throw std::runtime_error("no folder");
+    const std::string folder = at, log = folder + "/readings.jsonl", page = "http://127.0.0.1:18099";
+    const bool cores = std::thread::hardware_concurrency() >= 4;
+    std::ofstream(folder + "/valid.json") << R"({"input": {"type": "st2110", "device": "card", "format": "1080p59.94"},
+        "output": {"type": "st2110", "device": "card", "format": "720p59.94", "offset_ms": 3.25},
+        "network": {"interfaces": [{"name": "dpdk_af_packet:)" << kA << R"(", "ip": ")" << kIpA << R"(", "mask": "255.255.255.0"}, {"name": "dpdk_af_packet:)" << kB << R"(", "ip": ")" << kIpB << R"(", "mask": "255.255.255.0"}],
+            "output": {"video": ["239.77.0.1:5004"], "audio": ["239.77.0.2:5004"], "ancillary": ["239.77.0.3:5004"]},
+            "ptp": {"lock_ns": 1000000}, "card": {)" << (cores ? R"("cores": [0, 1, 2], )" : "") << R"("outlier_us": 1000, "restart_us": 3000}},
+        "clock": {"ntp_server": "", "fallback_server": ""}, "generator": {"password_file": ""}, "profile_dir": ")" << dir << R"(", "log": {"stdout": false, "file": ")" << log << R"("},
+        "web": {"enabled": true, "host": "127.0.0.1", "port": 18099, "preview": {"enabled": false}}})";
+    std::fflush(stdout);
+    const pid_t pid = fork();
+    if (pid == 0) {
+        execl(binary.c_str(), binary.c_str(), "run", "--config", (folder + "/valid.json").c_str(), static_cast<char*>(nullptr));
+        _exit(99);
+    }
+    const auto put = [&](const std::string& body) -> std::optional<json::Value> {
+        const auto r = nmos::request("PUT", page, "/api/nmos", &body, 5);
+        if (r.code == 200) return json::parse(r.body);
+        std::printf("  %s: %d %s %s\n", body.c_str(), r.code, r.body.c_str(), r.error.c_str());
+        return std::nullopt;
+    };
+    const std::string in = R"({"input": [{"input": 1, "kind": "video", "to": ["", "239.77.0.1:5004"]}, {"input": 1, "kind": "audio", "to": ["", "239.77.0.2:5004"], "channels": 16, "bits": 24}]})";
+    bool connected = false;
+    for (int i = 0; i < 60 && !connected; ++i) {
+        std::this_thread::sleep_for(500ms);
+        connected = nmos::request("GET", page, "/api/nmos", nullptr, 2).code == 200 && put(in);
+    }
+    CHECK(connected);
+    // The readings from line `from` on: how many are locked, and the furthest from what was made.
+    std::size_t from = 0;
+    const auto more = [&](const char* what, double seconds) {
+        std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
+        std::ifstream f(log);
+        std::size_t n = 0;
+        int locked = 0;
+        double lo = 1e9, hi = -1e9;
+        for (std::string line; std::getline(f, line); ++n) {
+            if (n < from) continue;
+            const auto v = json::parse(line);
+            const auto type = v.string("type").value_or("");
+            if (type == "event" || type == "error") std::printf("  %s\n", line.c_str());
+            if (type != "measurement" || v.string("status") != "LOCKED" || !v.number("raw_ms")) continue;
+            ++locked;
+            lo = std::min(lo, *v.number("raw_ms"));
+            hi = std::max(hi, *v.number("raw_ms"));
+        }
+        from = n;
+        std::printf("%7.3f  %s: %d LOCKED readings, %.4f to %.4f ms\n", since(), what, locked, lo, hi);
+        CHECK(locked > 3 && std::abs(lo - 3.25) < 0.0125 && std::abs(hi - 3.25) < 0.0125);
+    };
+    more("output to input", 30);
+    CHECK(put(R"({"settings": {"network": {"output": {"packing": "GPM", "payload_types": {"video": 110}}}}})"));
+    more("after another packing", 25);
+    const auto r = put(R"({"settings": {"network": {"interfaces": [{"name": "0000:3b:00.0", "ip": "192.0.2.1", "mask": "255.255.255.0"}]}}})");
+    const auto* net = r ? r->find("network") : nullptr;
+    CHECK(net && net->find("restart") && net->find("restart")->as_bool());
+    more("other ports for the next start", 8);
+    kill(pid, SIGTERM);
+    int status = -1;
+    for (int i = 0; i < 100 && waitpid(pid, &status, WNOHANG) == 0; ++i) std::this_thread::sleep_for(100ms);
+    if (status == -1) kill(pid, SIGKILL);
+    std::printf("%7.3f  ended: %s %d\n", since(), WIFEXITED(status) ? "by itself, exit code" : "killed by signal", WIFEXITED(status) ? WEXITSTATUS(status) : WTERMSIG(status));
+    CHECK(status == 0);
+    std::filesystem::remove_all(folder);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -613,6 +699,7 @@ int main(int argc, char** argv) {
     else if (what == "connect") connect(format);
     else if (what == "readings") readings(dir, format);
     else if (what == "master") master(dir);
+    else if (what == "program" && argc > 3) program(std::filesystem::absolute(dir).string(), argv[3]);
     else return 2;
     std::printf(failures ? "%d FAILED\n" : "all good\n", failures);
     std::fflush(stdout);

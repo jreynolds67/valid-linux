@@ -8,6 +8,8 @@
 #include "valid/net/route.hpp"
 
 #include <array>
+#include <atomic>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -35,6 +37,23 @@ struct Settings {
 
     bool operator==(const Settings&) const = default;
     std::size_t paths() const { return interfaces.size() > 1 ? 2 : 1; }
+};
+
+// Of these, what an output sends by. The page can change it while the output runs,
+// which then starts anew: what is sent stays what the addresses' SDP says.
+class SendFormat {
+public:
+    struct Now {
+        bool gpm = false;
+        std::array<int, kEssences> payload_types{};
+        bool operator==(const Now&) const = default;
+    };
+    explicit SendFormat(const Settings& s = {}) { set(s); }
+    void set(const Settings& s);
+    Now now() const;
+
+private:
+    std::atomic<std::uint32_t> all_{0};
 };
 
 // `doc` has "network" and "nmos"; what they leave out stays as in `base`. Throws

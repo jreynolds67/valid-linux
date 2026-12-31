@@ -807,6 +807,7 @@
     </section>
     <section class="card set-panel" id="tab-nmos" role="tabpanel" aria-labelledby="tabb-nmos" hidden>
       <div id="net-error" class="ctl-note" style="color:var(--amber)" hidden></div>
+      <div id="net-restart" class="ctl-note" hidden>Saved. The network card takes the interfaces when VALID is started again.</div>
       <div id="nmos-lock"></div>
       <div id="nmos-body">
       <h3 class="gen-sub"><span data-help="net_interfaces">Network interfaces</span></h3>
@@ -3038,6 +3039,7 @@ function nmosShow(d, fill) {
   if (fill && setTab === "nmos") { pwAccess = d.access; genGate(); }
   $("net-error").hidden = !d.network.error;
   $("net-error").textContent = d.network.error ? `Not in use yet: ${d.network.error}` : "";
+  $("net-restart").hidden = !d.network.restart;
   netShow(d.network);
   inputsShow(n.connections.filter((x) => !x.sender), n.paths);
   if (senders.length) streamsShow(senders, n.paths);

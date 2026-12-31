@@ -31,7 +31,8 @@ done
 
 if [ -n "$remove" ]; then
     systemctl disable --now valid.service || true
-    rm -f "$unit" "$needrestart"
+    rm -f "$unit" "$unit.d/card.conf" "$needrestart"
+    rmdir "$unit.d" 2>/dev/null || true
     systemctl daemon-reload
     if [ -f "$dir/.sleep-masked" ]; then
         # shellcheck disable=SC2046  # one name per word
@@ -68,6 +69,13 @@ install -m 755 "$binary" "$dir/valid.new"
 [ ! -f "$dir/valid" ] || cmp -s "$dir/valid" "$dir/valid.new" || mv "$dir/valid" "$dir/valid.previous"
 mv "$dir/valid.new" "$dir/valid"
 install -m 644 "$here/valid.service" "$unit"
+# The network card needs memory of its own, and its ports. Left in place once there: the
+# page can name the ports too.
+if [ -n "$("$dir/valid" card-ports --config "$dir/config/valid.json" 2>/dev/null || true)" ]; then
+    install -d "$dir/card" "$unit.d"
+    install -m 755 "$here/card/ports.sh" "$dir/card/ports.sh"
+    install -m 644 "$here/card/card.conf" "$unit.d/card.conf"
+fi
 
 # Ubuntu Desktop can suspend a PC nobody is signed in to.
 to_mask=()

@@ -1,5 +1,6 @@
 #include "valid/playout/generator_output.hpp"
 
+#include "valid/cores.hpp"
 #include "valid/playout/v210.hpp"
 #include "valid/low_priority.hpp"
 #include "valid/utc.hpp"
@@ -93,7 +94,7 @@ std::shared_ptr<GeneratorOutput::Program> GeneratorOutput::build(const gen::Gene
     auto phases = std::make_shared<std::vector<Program::Patch>>(std::size_t(F));
     // A change while on air is in no hurry: it must not take the machine
     // from the analysis or from the output itself.
-    const unsigned n_threads = std::clamp(std::thread::hardware_concurrency(), 1u, prev ? gen::kLiveBuildThreads : 8u);
+    const unsigned n_threads = std::clamp(usable_cores(), 1u, prev ? gen::kLiveBuildThreads : 8u);
     std::vector<std::thread> pool;
     std::atomic<int> next{0};
     for (unsigned t = 0; t < n_threads; ++t)

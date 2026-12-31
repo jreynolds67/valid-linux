@@ -13,7 +13,9 @@
 //                "audio_path": "...", "realtime": true, "loop": false },
 //     // or { "type": "st2110", "device": "sim", "channels": 16, ...generator settings... }
 //     //    (a simulated ST 2110 network input; no real network card yet), or
-//     //    "device": "sim-output": what "output" below sends
+//     //    "device": "sim-output": what "output" below sends, or
+//     //    "device": "card": the network card (net/card.hpp); "format" (1080p59.94) is
+//     //    what is expected, and what comes is found out
 //     // or { "type": "generator", ...generator settings...,  (in-app loopback;
 //     //        "max_frames": 0 }  > 0 ends the run after that many frames)
 //     "output": { "type": "st2110", "device": "sim", "preroll_frames": 60,
@@ -67,8 +69,8 @@
 // found from the picture); phone_model keys K_cal ("GLASS:<model>"), since
 // each phone's screen and speaker latency differ (spec 8.3).
 //
-// "network" {"ptp": {"device": "sim", "domain": 0}} takes the time from a network card's PTP clock, so far
-// a simulated one, while that can be trusted, and else from "clock" (NTP).
+// "network" {"ptp": {"device": "card", "domain": 0}} takes the time from the network card's PTP clock
+// ("sim": from a simulated one) while that can be trusted, and else from "clock" (NTP).
 // "domain" is the plant's PTP domain (0 if left out). The limits of what is
 // trusted have settings too, by the names in ptp::Settings (valid/ptp.hpp); their
 // defaults are provisional until a real card was measured.
@@ -104,6 +106,7 @@
 #include "valid/playout/generator_output.hpp"
 #include "valid/genpanel.hpp"
 #include "valid/live.hpp"
+#include "valid/net/card.hpp"
 #include "valid/net/stamp_check.hpp"
 #include "valid/net/route.hpp"
 #include "valid/net/settings.hpp"
@@ -136,11 +139,12 @@ struct InputConfig {
     long long generator_max_frames = 0;  // 0: until stopped
     // type "st2110": a plain network card (valid/net). So far simulated only.
     // Device "sim": sent by a generator of its own, with the settings above;
-    // "sim-output": what the simulated output sends.
+    // "sim-output": what the simulated output sends; "card": from the network card.
     std::string net_device = "sim";
     int net_channels = 16;
     net::StampSettings stamp_check;      // the config's "network.stamp_check", the same for all
     std::shared_ptr<net::Route> route;   // what NMOS connects it to; null: it hears all
+    std::shared_ptr<net::Card> card;     // open_card()
 };
 
 // Inputs analysed at once (MatchBox manual 8.3.8: Video Timing between
@@ -156,8 +160,9 @@ struct Config {
     // picture timing against it.
     std::vector<InputConfig> inputs;
 
-    // Top-level "output": the generator sent on the network, so far simulated.
+    // Top-level "output": the generator sent on the network: "sim", or "card".
     bool output_enabled = false;
+    std::string output_device = "sim";
     int output_preroll_frames = 60;
     gen::GeneratorConfig output_generator;
     std::shared_ptr<net::Route> output_route;   // where NMOS lets it send; null: no addresses
@@ -177,6 +182,11 @@ struct Config {
     // "clock": NTP for absolute latency (valid/utc.hpp): time.nist.gov, then
     // time.google.com, unless configured or saved from Settings.
     utc::ClockConfig clock;
+    // The network card, if an input, the output or the clock is on it ("network.card").
+    bool uses_card = false;
+    net::CardOptions card_options;
+    std::shared_ptr<net::Card> card;            // open_card()
+    std::shared_ptr<net::SendFormat> send_format;   // what the output is to send by, when the page changes it too
     // "network.ptp": the network card's clock (valid/ptp.hpp); empty device: none.
     std::string ptp_device;
     ptp::Settings ptp;
@@ -208,6 +218,10 @@ struct Config {
 
 // Throws std::runtime_error (with the file name) on any invalid setting.
 Config load_config(const std::string& path);
+
+// Takes the network card's ports, if the config uses it: once, before anything that is
+// to keep off its processors is started. Throws std::runtime_error.
+void open_card(Config& cfg, std::function<void(const std::string&)> log);
 
 std::unique_ptr<source::Source> open_source(const InputConfig& in, const std::atomic<bool>* stop);
 // Input 1.

@@ -282,7 +282,7 @@ void Stream::packet(void* mbuf, const std::uint8_t* data, std::size_t size) {
         // without a word where a port has none.
         card_stamps_ = card;
         if (decoder_) decoder_->restart();
-        if (!card) card_.log("the packets on " + card_.port(path_) + " have no arrival time of the card's own; the time at which they were handed over is used, which is less exact");
+        if (!card && card_.first_without_stamps(path_)) card_.log("the packets on " + card_.port(path_) + " have no arrival time of the card's own; the time at which they were handed over is used, which is less exact");
     }
     // Without one the arrival is when the packet was handed over.
     h.card_stamp = card;

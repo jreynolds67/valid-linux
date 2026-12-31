@@ -40,6 +40,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -65,8 +66,44 @@ void usage(std::FILE* to) {
                  "  valid generate [options] <output>\n"
                  "      Render the generator signal (tones, clock, crosshair, RP 198 background,\n"
                  "      ident text) to a file. See valid generate --help.\n"
+                 "  valid card-ports --config <file.json>\n"
+                 "      The PCI addresses of the network card's ports in use, one a line.\n"
                  "  valid version\n",
                  service::kVersion);
+}
+
+// What the network card says, from its own threads and for as long as the program lives.
+struct CardLog {
+    std::mutex m;
+    web::Server* web = nullptr;   // also there, while there is one
+    static CardLog& it() {
+        static CardLog l;
+        return l;
+    }
+    void say(const std::string& line) {
+        std::fprintf(stderr, "valid run: %s\n", line.c_str());
+        if (line.rfind("card: MTL: ", 0) == 0) return;   // the library's own lines are for the journal alone
+        const std::lock_guard<std::mutex> lk(m);
+        if (web) web->add_note(line);
+    }
+    void to(web::Server* w) {
+        const std::lock_guard<std::mutex> lk(m);
+        web = w;
+    }
+};
+
+// For deploy/linux/card/ports.sh, which hands them over.
+int cmd_card_ports(int argc, char** argv) {
+    if (argc != 2 || std::strcmp(argv[0], "--config")) { std::fprintf(stderr, "valid card-ports: --config <file.json> is required\n"); return service::kUsage; }
+    try {
+        const auto cfg = service::load_config(argv[1]);
+        if (cfg.uses_card)
+            for (const auto& i : cfg.network.interfaces) std::printf("%s\n", net::card_port(i.name).c_str());
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "valid card-ports: %s\n", e.what());
+        return service::kError;
+    }
+    return service::kOk;
 }
 
 int cmd_run(int argc, char** argv) {
@@ -92,8 +129,21 @@ int cmd_run(int argc, char** argv) {
                              "This one did not start; the running one is not affected.\n");
         return service::kRefused;
     }
+    // Before any other thread: they are to keep off its processors.
+    std::string no_card;
+    CardLog::it();
+    try {
+        service::open_card(cfg, [](const std::string& line) { CardLog::it().say(line); });
+    } catch (const std::exception& e) {
+        no_card = std::string("network card: ") + e.what();
+    }
     // One clock for the reader and the generator (QR timestamps).
     utc::start_process_clock(cfg.clock);
+    if (cfg.card) {
+        utc::process_clock().use_card(cfg.card->clock(), cfg.ptp);
+        cfg.card->follower(utc::process_clock().card());
+        std::fprintf(stderr, "valid run: %s\n", cfg.card->describe().c_str());
+    }
     if (cfg.ptp_device == "sim") utc::process_clock().use_card(std::make_unique<ptp::SimCardClock>(), cfg.ptp);
 
     std::vector<std::ostream*> out;
@@ -127,6 +177,8 @@ int cmd_run(int argc, char** argv) {
         }
         std::fprintf(stderr, "valid run: web UI at %s\n", web->url().c_str());
     }
+    CardLog::it().to(web.get());
+    const struct Quiet { ~Quiet() { CardLog::it().to(nullptr); } } quiet;   // before the page's server goes
     // Until the service runs: for pages opened from now on, and for those
     // already open.
     auto show = [&](const char* key, const std::string& text) {
@@ -179,6 +231,17 @@ int cmd_run(int argc, char** argv) {
         web::Server* web;
         ~Unhook() { if (web) web->set_nmos({}); }
     } const unhook{network ? web.get() : nullptr};
+    if (!no_card.empty()) {
+        // The library starts once in a program, so the next attempt is another start
+        // (valid.service). Until then the page says why, and can put a wrong port right.
+        const auto ports = cfg.network.interfaces;
+        std::fprintf(stderr, "valid run: %s\n", no_card.c_str());
+        for (int i = 0; web && i < 600 && !g_stop && (!network || network->settings().interfaces == ports); ++i) {
+            if (i % 10 == 0) show("error", no_card);
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        return g_stop ? service::kOk : leave(no_card);
+    }
     // Generator out (spec 15.3) first, so a loop through the network has signal on the wire when capture starts. Declared before
     // the inputs, so capture stops first.
     std::unique_ptr<playout::GeneratorOutput> output;
@@ -388,6 +451,7 @@ int cmd_profiles(int argc, char** argv) {
 int dispatch(int argc, char** argv) {
     if (argc < 2) { usage(stderr); return service::kUsage; }
     const std::string cmd = argv[1];
+    if (cmd == "card-ports") return cmd_card_ports(argc - 2, argv + 2);
     if (cmd == "run") return cmd_run(argc - 2, argv + 2);
     if (cmd == "analyze") return cmd_analyze(argc - 2, argv + 2);
     if (cmd == "profiles") return cmd_profiles(argc - 2, argv + 2);

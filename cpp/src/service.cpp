@@ -1,5 +1,6 @@
 #include "valid/service.hpp"
 
+#include "valid/cores.hpp"
 #include "valid/network.hpp"
 #include "valid/idents.hpp"
 
@@ -211,6 +212,17 @@ void load_network(Config& c, const json::Value& doc, const fs::path& base) {
     for (auto& in : c.inputs)
         if (in.type == "st2110" && in.net_device != "sim") { in.route = std::make_shared<net::Route>(); any = true; }   // "sim" is its own sender
     if (c.output_enabled) { c.output_route = std::make_shared<net::Route>(); any = true; }
+    c.send_format = std::make_shared<net::SendFormat>(c.network);
+    bool card = c.output_enabled && c.output_device == "card";
+    for (const auto& in : c.inputs) card = card || (in.type == "st2110" && in.net_device == "card");
+    if (card || c.ptp_device == "card") {
+        if (c.network.interfaces.empty()) throw std::runtime_error("the network card needs its ports: \"network\": \"interfaces\"");
+        if (c.ptp_device == "sim") throw std::runtime_error("network.ptp.device must be \"card\" with inputs or an output on the network card");
+        c.ptp_device = "card";   // all of it goes by the card's clock
+        c.card_options = net::parse_card(*net);
+        c.uses_card = true;
+    }
+    if (!any && c.uses_card) return;   // for its clock alone
     if (!any && doc.find("network") && !doc.find("nmos") && !net->find("interfaces") && !net->find("output")) return;   // it is about the clock only
     if (!any) throw std::runtime_error("there is nothing to connect: it needs an \"output\", or an input that listens to the network");
     c.network_enabled = true;
@@ -284,12 +296,20 @@ Config load_config(const std::string& path) {
             x.generator_max_frames = static_cast<long long>(mf);
         } else if (x.type == "st2110") {
             x.net_device = in->string("device").value_or("");
-            if (x.net_device != "sim" && x.net_device != "sim-output")
-                throw std::runtime_error(path + ": " + where + ".device must be \"sim\" or \"sim-output\": a real network card is not supported yet");
+            if (x.net_device != "sim" && x.net_device != "sim-output" && x.net_device != "card")
+                throw std::runtime_error(path + ": " + where + ".device must be \"card\", \"sim\" or \"sim-output\"");
             x.net_channels = static_cast<int>(in->number("channels").value_or(16));
             if (x.net_channels < 1 || x.net_channels > 64) throw std::runtime_error(path + ": " + where + ".channels must be 1-64");
             if (x.net_device == "sim") x.generator = parse_generator(*in, base, path + ": " + where);   // else the output's, below
-            if (x.generator.format.interlaced)
+            if (x.net_device == "card") {
+                // What is expected; the pictures say what comes.
+                const auto name = in->string("format").value_or("1080p59.94");
+                try {
+                    x.generator.format = gen::find_offered_format(name);
+                } catch (const std::exception& e) {
+                    throw std::runtime_error(path + ": " + where + ".format: " + e.what());
+                }
+            } else            if (x.generator.format.interlaced)
                 throw std::runtime_error(path + ": " + where + ".format: the simulated ST 2110 input sends progressive formats only");
             x.realtime = get_bool(*in, "realtime", true, path);
             const double mf = in->number("max_frames").value_or(0.0);
@@ -306,8 +326,8 @@ Config load_config(const std::string& path) {
         if (!o->is_object()) throw std::runtime_error(path + ": \"output\" must be an object");
         c.output_enabled = get_bool(*o, "enabled", true, path);
         if (o->string("type").value_or("st2110") != "st2110") throw std::runtime_error(path + ": output.type must be \"st2110\"");
-        if (o->string("device").value_or("") != "sim")
-            throw std::runtime_error(path + ": output.device must be \"sim\": a real network card is not supported yet");
+        c.output_device = o->string("device").value_or("");
+        if (c.output_device != "sim" && c.output_device != "card") throw std::runtime_error(path + ": output.device must be \"card\" or \"sim\"");
         c.output_preroll_frames = static_cast<int>(o->number("preroll_frames").value_or(60));
         if (c.output_preroll_frames < 2 || c.output_preroll_frames > 600)
             throw std::runtime_error(path + ": output.preroll_frames must be 2-600");
@@ -319,8 +339,8 @@ Config load_config(const std::string& path) {
 
     for (auto& in : c.inputs) {
         if (in.type != "st2110" || in.net_device != "sim-output") continue;
-        if (!c.output_enabled)
-            throw std::runtime_error(path + ": an input on device \"sim-output\" needs an \"output\" of type \"st2110\"");
+        if (!c.output_enabled || c.output_device != "sim")
+            throw std::runtime_error(path + ": an input on device \"sim-output\" needs an \"output\" on device \"sim\"");
         in.generator = c.output_generator;   // its format
     }
 
@@ -336,7 +356,7 @@ Config load_config(const std::string& path) {
         const std::string where = path + ": network.ptp";
         if (!p->is_object()) throw std::runtime_error(where + " must be an object");
         c.ptp_device = p->string("device").value_or("");
-        if (!c.ptp_device.empty() && c.ptp_device != "sim") throw std::runtime_error(where + ".device must be \"sim\": a real network card is not supported yet");
+        if (!c.ptp_device.empty() && c.ptp_device != "sim" && c.ptp_device != "card") throw std::runtime_error(where + ".device must be \"card\" or \"sim\"");
         auto& l = c.ptp;
         for (const auto& [key, to] : {std::pair{"poll_s", &l.poll_s}, std::pair{"window_s", &l.window_s}, std::pair{"lock_ns", &l.lock_ns},
                                       std::pair{"silent_s", &l.silent_s}, std::pair{"steady_s", &l.steady_s}, std::pair{"hold_ppm", &l.hold_ppm}}) {
@@ -527,6 +547,14 @@ Config load_config(const std::string& path) {
     return c;
 }
 
+void open_card(Config& cfg, std::function<void(const std::string&)> log) {
+    if (!cfg.uses_card) return;
+    int inputs = 0;
+    for (const auto& in : cfg.inputs) inputs += in.type == "st2110" && in.net_device == "card";
+    cfg.card = net::Card::open(cfg.network, cfg.card_options, inputs, std::move(log));
+    for (auto& in : cfg.inputs) in.card = cfg.card;
+}
+
 std::unique_ptr<source::Source> open_source(const InputConfig& in, const std::atomic<bool>* stop) {
     if (in.type == "file") {
         source::FileOptions o;
@@ -537,7 +565,7 @@ std::unique_ptr<source::Source> open_source(const InputConfig& in, const std::at
         o.stop = stop;
         return std::make_unique<source::FileSource>(std::move(o));
     }
-    if (in.type == "st2110" && in.net_device == "sim-output") {
+    if (in.type == "st2110" && in.net_device != "sim") {
         profile::InputFormat f;
         const auto& v = in.generator.format;
         f.width = v.width;
@@ -547,6 +575,10 @@ std::unique_ptr<source::Source> open_source(const InputConfig& in, const std::at
         f.progressive = !v.interlaced;
         f.by_field = v.interlaced;
         f.audio_channels = in.net_channels;
+        if (in.net_device == "card") {
+            if (!in.card) throw source::SourceError("the network card is not open");
+            return std::make_unique<net::NetSource>(in.card->input(f, stop, in.route), in.stamp_check);
+        }
         return std::make_unique<net::NetSource>(std::make_unique<net::WirePort>(net::shared_wire(), f, stop, in.route), in.stamp_check);
     }
     if (in.type == "generator" || in.type == "st2110") {
@@ -588,7 +620,12 @@ std::unique_ptr<playout::GeneratorOutput> open_output(const Config& cfg) {
     try {
         o.name = "simulated ST 2110 output";
         o.live_name = "network output";
-        o.open = [route = cfg.output_route] { return std::make_unique<net::SimOutput>(net::shared_wire(), net::SimSendOptions{}, route); };
+        if (cfg.output_device == "card") {
+            if (!cfg.card) throw std::runtime_error("the network card is not open");
+            o.name = "ST 2110 output";
+            o.open = [card = cfg.card, route = cfg.output_route, format = cfg.send_format] { return card->output(route, format); };
+        } else
+            o.open = [route = cfg.output_route] { return std::make_unique<net::SimOutput>(net::shared_wire(), net::SimSendOptions{}, route); };
         return std::make_unique<playout::GeneratorOutput>(cfg.output_generator, o);
     } catch (const std::exception& e) {
         throw std::runtime_error(std::string("output: ") + e.what());
@@ -1103,7 +1140,7 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         // searching again and again 9 pictures came in without sound and 17
         // went out late; with 3 + 1, none.
         if (inputs > 1) {
-            lc.analysis_threads = std::clamp(int(std::thread::hardware_concurrency() / 2 / inputs), 1, 8);
+            lc.analysis_threads = std::clamp(int(usable_cores() / 2 / inputs), 1, 8);
             lc.estimate_threads = 1;
         }
         std::unique_ptr<live::Analyzer> valid_reader;

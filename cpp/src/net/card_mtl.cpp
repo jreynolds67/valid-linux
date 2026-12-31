@@ -5,6 +5,7 @@
 
 #include <arpa/inet.h>
 #include <rte_ethdev.h>
+#include <rte_ether.h>
 #include <sched.h>
 #include <sys/resource.h>
 
@@ -25,6 +26,7 @@ namespace {
 // The library has one log for the whole process.
 std::mutex log_m;
 std::function<void(const std::string&)> log_to;
+std::string first_error;                        // while the card is opened
 
 void log_line(enum mtl_log_level, const char* format, ...) {
     char b[1000];
@@ -35,6 +37,7 @@ void log_line(enum mtl_log_level, const char* format, ...) {
     std::string s(b);
     while (!s.empty() && (s.back() == '\n' || s.back() == ' ')) s.pop_back();
     std::lock_guard<std::mutex> lk(log_m);
+    if (const auto at = s.find("Error: "); at != std::string::npos && first_error.empty()) first_error = s.substr(at + 7);
     if (log_to && !s.empty()) log_to("card: " + s);
 }
 
@@ -132,10 +135,14 @@ MtlCard::MtlCard(const Settings& s, const CardOptions& o, int inputs, std::funct
     {
         std::lock_guard<std::mutex> lk(log_m);
         log_to = log_;
+        first_error.clear();
     }
     mtl_set_log_printer(log_line);
     mt_ = mtl_init(&p);
-    if (!mt_) throw std::runtime_error("the network card could not be opened; the lines before this one say why (is the port bound to vfio-pci, are there huge pages?)");
+    if (!mt_) {
+        std::lock_guard<std::mutex> lk(log_m);
+        throw std::runtime_error("the port could not be opened: " + first_error + ". Is it bound to vfio-pci, and are there huge pages (deploy/linux/card)?");
+    }
     keep_off(o.cores);
     let_timers_first();
 }
@@ -155,6 +162,16 @@ std::string MtlCard::describe() const {
 int MtlCard::cores() const {
     mtl_var_info v{};
     return mtl_get_var_info(mt_, &v) == 0 ? v.lcore_cnt : 0;
+}
+
+std::string MtlCard::mac(std::size_t path) const {
+    // The library's names for Linux's own ports are "driver:name"; DPDK knows those by a number.
+    std::uint16_t id = 0;
+    rte_ether_addr a{};
+    if (path >= ports_.size() || !ours_[path] || rte_eth_dev_get_port_by_name(ports_[path].c_str(), &id) != 0 || rte_eth_macaddr_get(id, &a) != 0) return {};
+    char s[18];
+    std::snprintf(s, sizeof s, "%02x-%02x-%02x-%02x-%02x-%02x", a.addr_bytes[0], a.addr_bytes[1], a.addr_bytes[2], a.addr_bytes[3], a.addr_bytes[4], a.addr_bytes[5]);
+    return s;
 }
 
 std::unique_ptr<ptp::CardClock> MtlCard::clock() { return std::make_unique<Clock>(shared_from_this()); }

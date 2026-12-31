@@ -1,0 +1,498 @@
+diff --git a/include/mtl_api.h b/include/mtl_api.h
+index 2fe4830..da5591f 100644
+--- a/include/mtl_api.h
++++ b/include/mtl_api.h
+@@ -556,6 +556,28 @@ struct mtl_ptp_sync_notify_meta {
+   int16_t master_utc_offset;
+   /* phc delta of current sync */
+   int64_t delta;
++  /** what the time that mtl_ptp_read_time_raw() gives was off by, before this sync */
++  int64_t correct_delta;
++  /** half of the way to the master and back */
++  int64_t path_delay;
++};
++
++/** An announce message, as ptp_announce_notify gets it. Numbers in host order. */
++struct mtl_ptp_announce_meta {
++  /** clock identity and port number of the sender, as on the wire */
++  uint8_t source_port_identity[10];
++  uint8_t domain_number;
++  uint8_t grandmaster_priority1;
++  uint8_t grandmaster_clock_class;
++  uint8_t grandmaster_clock_accuracy;
++  uint16_t grandmaster_offset_scaled_log_variance;
++  uint8_t grandmaster_priority2;
++  uint8_t grandmaster_identity[8];
++  uint16_t steps_removed;
++  uint8_t time_source;
++  uint16_t flags;
++  int16_t current_utc_offset;
++  int8_t log_message_interval;
+ };
+ 
+ /**
+@@ -577,6 +599,12 @@ struct mtl_port_init_params {
+    * the range and fails the probe if the value is out of it.
+    */
+   uint32_t rl_burst_size;
++  /**
++   * Optional for MTL_PMD_DPDK_USER. Forward error correction, as RTE_ETH_FEC_MODE_CAPA_MASK,
++   * set after the port has started and before its link is waited for. Zero leaves it to
++   * the driver. mtl_init fails if the driver refuses it.
++   */
++  uint32_t fec_capa;
+ };
+ 
+ /**
+@@ -781,6 +809,18 @@ struct mtl_init_params {
+    * is used. */
+   uint32_t main_lcore;
+ 
++  /**
++   * Optional for MTL_FLAG_PTP_ENABLE. Called for each announce message, on the thread
++   * that receives; must not block. The application chooses the master: return above 0
++   * to follow this sender from now on, 0 to leave things as they are, below 0 to follow
++   * nobody (the clock goes on at the rate it has). NULL: the first sender is followed,
++   * for good.
++   */
++  int (*ptp_announce_notify)(void* priv, const struct mtl_ptp_announce_meta* meta);
++  /** Optional for MTL_FLAG_PTP_ENABLE. A result up to this (ns) is never taken for an
++   * outlier; 0 means 1000. */
++  uint32_t ptp_outlier_ns;
++
+   /**
+    * deprecated for MTL_TRANSPORT_ST2110.
+    * max tx sessions(st20, st22, st30, st40) requested the lib to support,
+@@ -1249,6 +1289,22 @@ uint64_t mtl_ptp_read_time(mtl_handle mt);
+  */
+ uint64_t mtl_ptp_read_time_raw(mtl_handle mt);
+ 
++/**
++ * When a packet from st20_rx_get_mbuf() or st30_rx_get_mbuf() arrived.
++ *
++ * @param mt
++ *   The handle to the MTL transport device context.
++ * @param mbuf
++ *   The packet.
++ * @param port
++ *   The port that it came in on.
++ * @param hw
++ *   Set to whether the time is the NIC's; if not, it is the time now.
++ * @return
++ *   - The time in nanoseconds, by the clock that mtl_ptp_read_time_raw() reads.
++ */
++uint64_t mtl_mbuf_time_stamp(mtl_handle mt, void* mbuf, enum mtl_port port, bool* hw);
++
+ /**
+  * Allocate memory from the huge-page area of memory. The memory is not cleared.
+  * In NUMA systems, the memory allocated from the same NUMA socket of the port.
+diff --git a/lib/src/dev/mt_dev.c b/lib/src/dev/mt_dev.c
+index 7c6c9c1..60634c8 100644
+--- a/lib/src/dev/mt_dev.c
++++ b/lib/src/dev/mt_dev.c
+@@ -1412,6 +1412,16 @@ static int dev_start_eth_port(struct mt_interface* inf) {
+ 
+   inf->status |= MT_IF_STAT_PORT_STARTED;
+ 
++  uint32_t fec_capa = mt_get_user_params(inf->parent)->port_params[port].fec_capa;
++  if (fec_capa) {
++    ret = rte_eth_fec_set(port_id, fec_capa);
++    if (ret < 0) {
++      err("%s(%d), rte_eth_fec_set 0x%x fail %d\n", __func__, port, fec_capa, ret);
++      return ret;
++    }
++    info("%s(%d), fec 0x%x\n", __func__, port, fec_capa);
++  }
++
+   if (igc_timesync) {
+     /* IGC port start clears timesync registers, so enable and validate them again. */
+     ret = dev_start_timesync(inf);
+diff --git a/lib/src/mt_main.c b/lib/src/mt_main.c
+index 9926257..70ced26 100644
+--- a/lib/src/mt_main.c
++++ b/lib/src/mt_main.c
+@@ -1186,6 +1186,20 @@ uint64_t mtl_ptp_read_time_raw(mtl_handle mt) {
+   return mt_get_ptp_time(impl, port);
+ }
+ 
++uint64_t mtl_mbuf_time_stamp(mtl_handle mt, void* mbuf, enum mtl_port port, bool* hw) {
++  struct mtl_main_impl* impl = mt;
++
++  if (impl->type != MT_HANDLE_MAIN || (int)port >= mt_num_ports(impl)) {
++    err("%s, invalid type %d or port %d\n", __func__, impl->type, port);
++    *hw = false;
++    return 0;
++  }
++
++  *hw = mt_mbuf_has_hw_time_stamp(impl, mbuf, port);
++  if (*hw) return mt_mbuf_time_stamp(impl, mbuf, port);
++  return mt_get_ptp_time(impl, MTL_PORT_P);
++}
++
+ mtl_udma_handle mtl_udma_create(mtl_handle mt, uint16_t nb_desc, enum mtl_port port) {
+   struct mtl_main_impl* impl = mt;
+   struct mt_dma_request_req req;
+diff --git a/lib/src/mt_main.h b/lib/src/mt_main.h
+index 8cb4188..cfc850e 100644
+--- a/lib/src/mt_main.h
++++ b/lib/src/mt_main.h
+@@ -217,6 +217,7 @@ struct mt_ptp_impl {
+   uint8_t mcast_group_addr[MTL_IP_ADDR_LEN]; /* 224.0.1.129 */
+   bool master_initialized;
+   struct mt_ptp_port_id master_port_id;
++  uint8_t master_domain_number;
+   struct rte_ether_addr master_addr;
+   struct mt_ptp_port_id our_port_id;
+   struct mt_ipv4_udp dst_udp;        /* for l4 */
+diff --git a/lib/src/mt_ptp.c b/lib/src/mt_ptp.c
+index 50ffb05..a2c8de9 100644
+--- a/lib/src/mt_ptp.c
++++ b/lib/src/mt_ptp.c
+@@ -22,6 +22,9 @@
+ 
+ #define MT_PTP_TP_SYNC_MS (10)
+ 
++#define MT_PTP_OUTLIER_NS (1000)        /* see ptp_outlier_ns in mtl_init_params */
++#define MT_PTP_HOLD_MIN_US (100 * 1000) /* between two steps while the master is silent */
++
+ #define MT_PTP_DEFAULT_KP 5e-10 /* to be tuned */
+ #define MT_PTP_DEFAULT_KI 1e-10 /* to be tuned */
+ 
+@@ -452,15 +455,19 @@ static void ptp_update_coefficient(struct mt_ptp_impl* ptp, int64_t error) {
+ }
+ 
+ static void ptp_calculate_coefficient(struct mt_ptp_impl* ptp, int64_t delta) {
+-  if (delta > 1000 * 1000) return;
+   uint64_t ts_s = ptp_get_raw_time(ptp);
+   uint64_t ts_m = ts_s + delta;
++  /* the first result of a master, or a step: it says nothing on the rate */
++  if (!ptp->delta_result_cnt || llabs(delta) > 1000 * 1000) {
++    ptp->last_sync_ts = ts_m;
++    return;
++  }
+   double coefficient = (double)(ts_m - ptp->last_sync_ts) / (ts_s - ptp->last_sync_ts);
+   ptp->coefficient_result_sum += coefficient;
+   ptp->coefficient_result_min = RTE_MIN(coefficient, ptp->coefficient_result_min);
+   ptp->coefficient_result_max = RTE_MAX(coefficient, ptp->coefficient_result_max);
+   ptp->coefficient_result_cnt++;
+-  if (ptp->coefficient - 1.0 < 1e-15) /* store first result */
++  if (fabs(ptp->coefficient - 1.0) < 1e-15) /* store first result */
+     ptp->coefficient = coefficient;
+   if (ptp->coefficient_result_cnt == 10) {
+     /* get every 10 results' average */
+@@ -576,51 +583,39 @@ static void ptp_result_reset(struct mt_ptp_impl* ptp) {
+   ptp->expect_result_avg = 0;
+   ptp->expect_correct_result_avg = 0;
+   ptp->expect_t2_t1_delta_avg = 0;
+-  ptp->expect_t2_t1_delta_avg = 0;
++  ptp->expect_t4_t3_delta_avg = 0;
+ }
+ 
+-static int ptp_sync_expect_result(struct mt_ptp_impl* ptp) {
+-  if (ptp->expect_correct_result_avg) {
+-    if (ptp->use_pi) {
+-      /* fine tune coefficient */
+-      ptp_update_coefficient(ptp, ptp->expect_correct_result_avg);
+-      ptp->last_sync_ts =
+-          ptp_get_raw_time(ptp) + ptp->expect_result_avg; /* approximation */
+-    } else {
+-      /* re-calculate coefficient */
+-      ptp_calculate_coefficient(ptp, ptp->expect_result_avg);
+-    }
+-  }
+-  if (ptp->expect_result_avg) ptp_adjust_delta(ptp, ptp->expect_result_avg, true);
+-  return 0;
+-}
+-
+-static void ptp_monitor_handler(void* param) {
+-  struct mt_ptp_impl* ptp = param;
+-  uint64_t expect_result_period_us = ptp->expect_result_period_ns / 1000;
+-
+-  ptp->stat_sync_timeout_err++;
++/* No result to go by: the time goes on at the rate it has had, and the NIC's clock, which
++ * runs at its own, is put back on it. The time itself does not move. */
++static void ptp_hold(struct mt_ptp_impl* ptp) {
++  if (ptp->phc2sys_active || !ptp->last_sync_ts) return;
++  uint64_t raw = ptp_get_raw_time(ptp);
++  int64_t delta = (int64_t)(ptp_correct_ts(ptp, raw) - raw);
+ 
+-  ptp_sync_expect_result(ptp);
+-  if (expect_result_period_us) {
+-    dbg("%s(%d), next timer %" PRIu64 "\n", __func__, ptp->port, expect_result_period_us);
+-    rte_eal_alarm_set(expect_result_period_us, ptp_monitor_handler, ptp);
+-  }
++  ptp->last_sync_ts = raw + delta;
++  ptp_timesync_adjust_time(ptp, delta);
++  dbg("%s(%d), delta %" PRId64 "\n", __func__, ptp->port, delta);
+ }
+ 
+-static void ptp_sync_timeout_handler(void* param) {
++static void ptp_hold_arm(struct mt_ptp_impl* ptp);
++
++static void ptp_hold_handler(void* param) {
+   struct mt_ptp_impl* ptp = param;
+-  uint64_t expect_result_period_us = ptp->expect_result_period_ns / 1000;
+ 
++  ptp->stat_sync_timeout_err++;
+   ptp_expect_result_clear(ptp);
+   ptp_t_result_clear(ptp);
+-  ptp->stat_sync_timeout_err++;
++  ptp_hold(ptp);
++  ptp_hold_arm(ptp);
++}
+ 
+-  ptp_sync_expect_result(ptp);
+-  if (expect_result_period_us) {
+-    dbg("%s(%d), next timer %" PRIu64 "\n", __func__, ptp->port, expect_result_period_us);
+-    rte_eal_alarm_set(expect_result_period_us, ptp_monitor_handler, ptp);
+-  }
++/* steps in when three results in a row are missing, then as often */
++static void ptp_hold_arm(struct mt_ptp_impl* ptp) {
++  uint64_t us = ptp->expect_result_period_ns ? 3 * ptp->expect_result_period_ns / 1000
++                                             : (uint64_t)US_PER_S;
++
++  rte_eal_alarm_set(RTE_MAX(us, (uint64_t)MT_PTP_HOLD_MIN_US), ptp_hold_handler, ptp);
+ }
+ 
+ static int ptp_parse_result(struct mt_ptp_impl* ptp) {
+@@ -688,9 +683,9 @@ static int ptp_parse_result(struct mt_ptp_impl* ptp) {
+   path_delay /= 2;
+   abs_delta = llabs(delta);
+ 
+-  /* cancel the monitor */
+-  rte_eal_alarm_cancel(ptp_sync_timeout_handler, ptp);
+-  rte_eal_alarm_cancel(ptp_monitor_handler, ptp);
++  /* start waiting for the next one */
++  rte_eal_alarm_cancel(ptp_hold_handler, ptp);
++  ptp_hold_arm(ptp);
+   if (ptp->delta_result_cnt) {
+     expect_delta =
+         abs(ptp->expect_result_avg) * (RTE_MIN(ptp->delta_result_err + 2, (uint64_t)5));
+@@ -698,6 +693,8 @@ static int ptp_parse_result(struct mt_ptp_impl* ptp) {
+       expect_delta = ptp->delta_result_sum / ptp->delta_result_cnt * 2;
+       expect_delta = RTE_MAX(expect_delta, (uint64_t)(100 * 1000)); /* min 100us */
+     }
++    uint32_t outlier_ns = mt_get_user_params(impl)->ptp_outlier_ns;
++    expect_delta = RTE_MAX(expect_delta, outlier_ns ? outlier_ns : MT_PTP_OUTLIER_NS);
+     if (abs_delta > expect_delta) {
+ #if MT_PTP_PRINT_ERR_RESULT
+       err("%s(%d), error abs_delta %" PRIu64 "\n", __func__, ptp->port, abs_delta);
+@@ -712,7 +709,7 @@ static int ptp_parse_result(struct mt_ptp_impl* ptp) {
+         dbg("%s(%d), reset the result as too many errors\n", __func__, ptp->port);
+         ptp_result_reset(ptp);
+       }
+-      ptp_sync_expect_result(ptp);
++      ptp_hold(ptp);
+ #ifdef MTL_HAS_DPDK_TIMESYNC_ADJUST_FREQ
+       if (!ptp->phc2sys_active) return -EIO;
+ #else
+@@ -757,6 +754,8 @@ static int ptp_parse_result(struct mt_ptp_impl* ptp) {
+     struct mtl_ptp_sync_notify_meta meta;
+     meta.master_utc_offset = ptp->master_utc_offset;
+     meta.delta = delta;
++    meta.correct_delta = correct_delta;
++    meta.path_delay = path_delay;
+     p->ptp_sync_notify(p->priv, &meta);
+   }
+ 
+@@ -769,7 +768,6 @@ static int ptp_parse_result(struct mt_ptp_impl* ptp) {
+       ptp->expect_correct_result_sum += correct_delta;
+       ptp->expect_t2_t1_delta_sum += t2_t1_delta;
+       ptp->expect_t4_t3_delta_sum += t4_t3_delta;
+-      ptp->expect_result_sum += delta;
+       if (ptp->expect_result_cnt >= 10) {
+         ptp->expect_result_avg = ptp->expect_result_sum / ptp->expect_result_cnt;
+         ptp->expect_correct_result_avg =
+@@ -969,21 +967,6 @@ static int ptp_parse_sync(struct mt_ptp_impl* ptp, struct mt_ptp_sync_msg* msg,
+ 
+   ptp->stat_sync_cnt++;
+ 
+-  uint64_t monitor_period_us = ptp->expect_result_period_ns / 1000 / 2;
+-  if (monitor_period_us) {
+-    monitor_period_us =
+-        RTE_MAX(monitor_period_us, (uint64_t)(100 * 1000 * 1000)); /* min 100ms */
+-    if (ptp->t2) { /* already has a pending t2 */
+-      ptp_expect_result_clear(ptp);
+-      ptp_t_result_clear(ptp);
+-      ptp->stat_sync_timeout_err++;
+-      ptp_sync_expect_result(ptp);
+-    }
+-    rte_eal_alarm_cancel(ptp_monitor_handler, ptp);
+-    rte_eal_alarm_cancel(ptp_sync_timeout_handler, ptp);
+-    rte_eal_alarm_set(monitor_period_us, ptp_sync_timeout_handler, ptp);
+-  }
+-
+   ptp_timesync_read_rx_time(ptp, timesync, &rx_ns);
+ #if MT_PTP_CHECK_HW_SW_DELTA
+   info("%s(%d), t2 hw-sw delta %" PRId64 "\n", __func__, ptp->port,
+@@ -1046,12 +1029,76 @@ static int ptp_parse_follow_up(struct mt_ptp_impl* ptp,
+   return 0;
+ }
+ 
++/* forgets what was measured against the master, not the rate */
++static void ptp_leave_master(struct mt_ptp_impl* ptp) {
++#if MT_PTP_USE_TX_TIMER
++  rte_eal_alarm_cancel(ptp_delay_req_handler, ptp);
++#endif
++#if MT_PTP_USE_TX_TIME_STAMP
++  rte_eal_alarm_cancel(ptp_delay_req_read_tx_time_handler, ptp);
++  ptp->t3_pending = false;
++#endif
++  /* last: the one above may have armed it */
++  rte_eal_alarm_cancel(ptp_hold_handler, ptp);
++  ptp_t_result_clear(ptp);
++  ptp_expect_result_clear(ptp);
++  ptp_result_reset(ptp);
++  ptp_coefficient_result_reset(ptp);
++  ptp->t2_t1_delta_continuous_err = 0;
++  ptp->t4_t3_delta_continuous_err = 0;
++  ptp->locked = false;
++  ptp->stat_sync_keep = 0;
++  ptp->master_initialized = false;
++  ptp_hold_arm(ptp);
++}
++
++/* asks the application whether to follow the sender */
++static int ptp_announce_ask(struct mt_ptp_impl* ptp, struct mt_ptp_announce_msg* msg) {
++  struct mtl_init_params* p = mt_get_user_params(ptp->impl);
++  struct mtl_ptp_announce_meta meta;
++
++  memset(&meta, 0, sizeof(meta));
++  mt_memcpy(meta.source_port_identity, &msg->hdr.source_port_identity,
++            sizeof(meta.source_port_identity));
++  meta.domain_number = msg->hdr.domain_number;
++  meta.grandmaster_priority1 = msg->grandmaster_priority1;
++  meta.grandmaster_clock_class = msg->grandmaster_clock_quality.clock_class;
++  meta.grandmaster_clock_accuracy = msg->grandmaster_clock_quality.clock_accuracy;
++  meta.grandmaster_offset_scaled_log_variance =
++      ntohs(msg->grandmaster_clock_quality.offset_scaled_log_variance);
++  meta.grandmaster_priority2 = msg->grandmaster_priority2;
++  mt_memcpy(meta.grandmaster_identity, &msg->grandmaster_identity,
++            sizeof(meta.grandmaster_identity));
++  meta.steps_removed = ntohs(msg->steps_removed);
++  meta.time_source = msg->time_source;
++  meta.flags = ntohs(msg->hdr.flag_field);
++  meta.current_utc_offset = ntohs(msg->current_utc_offset);
++  meta.log_message_interval = msg->hdr.log_message_interval;
++  return p->ptp_announce_notify(p->priv, &meta);
++}
++
+ static int ptp_parse_announce(struct mt_ptp_impl* ptp, struct mt_ptp_announce_msg* msg,
+                               enum mt_ptp_l_mode mode, struct mt_ipv4_udp* ipv4_hdr) {
+   enum mtl_port port = ptp->port;
++  bool ours = ptp->master_initialized &&
++              ptp->master_domain_number == msg->hdr.domain_number &&
++              ptp_port_id_equal(&msg->hdr.source_port_identity, &ptp->master_port_id);
++
++  if (mt_get_user_params(ptp->impl)->ptp_announce_notify) {
++    int follow = ptp_announce_ask(ptp, msg);
++    if (follow == 0 && !ours) return 0;
++    if (follow < 0) {
++      if (ptp->master_initialized) ptp_leave_master(ptp);
++      return 0;
++    }
++    if (!ours && ptp->master_initialized) ptp_leave_master(ptp);
++  }
++  /* it changes with a leap second */
++  if (ours) ptp->master_utc_offset = ntohs(msg->current_utc_offset);
+ 
+   if (!ptp->master_initialized) {
+     ptp->master_initialized = true;
++    ptp->master_domain_number = msg->hdr.domain_number;
+     ptp->master_utc_offset = ntohs(msg->current_utc_offset);
+     mt_memcpy(&ptp->master_port_id, &msg->hdr.source_port_identity,
+               sizeof(ptp->master_port_id));
+@@ -1093,6 +1140,10 @@ static int ptp_parse_delay_resp(struct mt_ptp_impl* ptp,
+     /* not our request resp */
+     return 0;
+   }
++  if (!ptp_port_id_equal(&msg->hdr.source_port_identity, &ptp->master_port_id)) {
++    /* another master answers too: its time is not the one that is followed */
++    return 0;
++  }
+ 
+   if (ptp->t4) {
+     dbg("%s(%d), t4 already get\n", __func__, ptp->port);
+@@ -1101,7 +1152,7 @@ static int ptp_parse_delay_resp(struct mt_ptp_impl* ptp,
+ 
+   if (ptp->t3_sequence_id != ntohs(msg->hdr.sequence_id)) {
+     err("%s(%d), mismatch sequence_id get %d expect %d\n", __func__, ptp->port,
+-        msg->hdr.sequence_id, ptp->t3_sequence_id);
++        ntohs(msg->hdr.sequence_id), ptp->t3_sequence_id);
+     ptp->stat_t3_sequence_id_mismatch++;
+     return -EIO;
+   }
+@@ -1378,7 +1429,6 @@ static int ptp_init(struct mtl_main_impl* impl, struct mt_ptp_impl* ptp,
+     struct mt_rxq_flow flow;
+     memset(&flow, 0, sizeof(flow));
+     mt_memcpy(flow.dip_addr, ptp->mcast_group_addr, MTL_IP_ADDR_LEN);
+-    mt_memcpy(flow.sip_addr, mt_sip_addr(impl, port), MTL_IP_ADDR_LEN);
+     flow.flags = MT_RXQ_FLOW_F_FORCE_SOCKET;
+     flow.dst_port = MT_PTP_UDP_GEN_PORT;
+ 
+@@ -1425,11 +1475,10 @@ static int ptp_uinit(struct mtl_main_impl* impl, struct mt_ptp_impl* ptp) {
+ #if MT_PTP_USE_TX_TIMER
+   rte_eal_alarm_cancel(ptp_delay_req_handler, ptp);
+ #endif
+-  rte_eal_alarm_cancel(ptp_sync_timeout_handler, ptp);
+-  rte_eal_alarm_cancel(ptp_monitor_handler, ptp);
+ #if MT_PTP_USE_TX_TIME_STAMP
+   rte_eal_alarm_cancel(ptp_delay_req_read_tx_time_handler, ptp);
+ #endif
++  rte_eal_alarm_cancel(ptp_hold_handler, ptp);
+ 
+   if (!ptp->active) return 0;
+ 
+@@ -1476,7 +1525,8 @@ int mt_ptp_parse(struct mt_ptp_impl* ptp, struct mt_ptp_header* hdr, size_t len,
+           hdr->message_type, ptp_mode_str(mode));
+       return -EINVAL;
+     }
+-    if (!ptp_port_id_equal(&hdr->source_port_identity, &ptp->master_port_id)) {
++    if (hdr->domain_number != ptp->master_domain_number ||
++        !ptp_port_id_equal(&hdr->source_port_identity, &ptp->master_port_id)) {
+       dbg("%s(%d), source_port_identity not our master, message_type %d, mode %s\n",
+           __func__, port, hdr->message_type, ptp_mode_str(mode));
+ #ifdef DEBUG
+@@ -1488,7 +1538,14 @@ int mt_ptp_parse(struct mt_ptp_impl* ptp, struct mt_ptp_header* hdr, size_t len,
+ 
+   switch (hdr->message_type) {
+     case PTP_SYNC:
++      if (len < sizeof(struct mt_ptp_sync_msg)) {
++        dbg("%s(%d), sync too short: %zu\n", __func__, port, len);
++        return -EINVAL;
++      }
+       ptp_parse_sync(ptp, (struct mt_ptp_sync_msg*)hdr, vlan, mode, timesync);
++      /* one-step: the time is in the sync itself, at the same place */
++      if (!(ntohs(hdr->flag_field) & MT_PTP_FLAG_TWO_STEP))
++        ptp_parse_follow_up(ptp, (struct mt_ptp_follow_up_msg*)hdr);
+       break;
+     case PTP_FOLLOW_UP:
+       if (len < sizeof(struct mt_ptp_follow_up_msg)) {
+diff --git a/lib/src/mt_ptp.h b/lib/src/mt_ptp.h
+index 3147693..5513085 100644
+--- a/lib/src/mt_ptp.h
++++ b/lib/src/mt_ptp.h
+@@ -23,6 +23,7 @@
+ /* delay_req timeouts in a row after which the NIC is reported to latch no tx timestamp */
+ #define MT_PTP_T3_NO_TX_TS_LIMIT (8)
+ #define MT_PTP_CLOCK_IDENTITY_MAGIC (0xfeff)
++#define MT_PTP_FLAG_TWO_STEP (0x0200)
+ 
+ #define MT_PTP_STAT_INTERVAL_S (10) /* 10s */
+ #define MT_PTP_STAT_INTERVAL_US (MT_PTP_STAT_INTERVAL_S * US_PER_S)
+diff --git a/lib/src/st2110/st_rx_audio_session.c b/lib/src/st2110/st_rx_audio_session.c
+index 3edfbc3..c8103f2 100644
+--- a/lib/src/st2110/st_rx_audio_session.c
++++ b/lib/src/st2110/st_rx_audio_session.c
+@@ -581,8 +581,9 @@ static int rx_audio_session_handle_rtp_pkt(struct mtl_main_impl* impl,
+   s->port_user_stats.common.port[s_port].packets++;
+   s->port_user_stats.common.port[s_port].bytes += mbuf->pkt_len;
+ 
+-  /* all packets need to have increasing timestamp */
+-  if (!mt_seq32_greater(tmstamp, s->tmstamp)) {
++  /* With two ports all packets need to have increasing timestamp. With one there is no
++   * second copy to drop, and the app puts packets that overtook each other in order. */
++  if (s->ops.num_port > 1 && !mt_seq32_greater(tmstamp, s->tmstamp)) {
+     dbg("%s(%d,%d), drop as pkt seq_id %u (%u) or tmstamp %u (%ld) is old\n", __func__,
+         s->idx, s_port, seq_id, s->latest_seq_id[s_port], tmstamp, s->tmstamp);
+     s->redundant_error_cnt[s_port]++;

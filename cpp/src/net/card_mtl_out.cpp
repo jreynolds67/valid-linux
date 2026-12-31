@@ -158,12 +158,12 @@ st_fps rate(int num, int den) {
 
 class PictureSender final : public Sender {
 public:
-    PictureSender(MtlCard& card, const net::Stream& to, const playout::Mode& m, const Settings& s) : Sender(card, kPictures) {
+    PictureSender(MtlCard& card, const net::Stream& to, const playout::Mode& m, const SendFormat::Now& s) : Sender(card, kPictures) {
         st20_tx_ops ops{};
         fill(ops, to, s.payload_types[0]);
         ops.pacing = ST21_PACING_NARROW;
         ops.type = ST20_TYPE_FRAME_LEVEL;
-        ops.packing = s.packing == "GPM" ? ST20_PACKING_GPM_SL : ST20_PACKING_BPM;
+        ops.packing = s.gpm ? ST20_PACKING_GPM_SL : ST20_PACKING_BPM;
         ops.width = static_cast<std::uint32_t>(m.width);
         ops.height = static_cast<std::uint32_t>(m.height);
         ops.interlaced = !m.progressive;
@@ -185,7 +185,7 @@ private:
 
 class SoundSender final : public Sender {
 public:
-    SoundSender(MtlCard& card, const net::Stream& to, int channels, const Settings& s) : Sender(card, kSoundFrames) {
+    SoundSender(MtlCard& card, const net::Stream& to, int channels, const SendFormat::Now& s) : Sender(card, kSoundFrames) {
         st30_tx_ops ops{};
         fill(ops, to, s.payload_types[1]);
         ops.type = ST30_TYPE_FRAME_LEVEL;
@@ -210,7 +210,7 @@ private:
 
 class TimecodeSender final : public Sender {
 public:
-    TimecodeSender(MtlCard& card, const net::Stream& to, const playout::Mode& m, const Settings& s) : Sender(card, kTimecodes) {
+    TimecodeSender(MtlCard& card, const net::Stream& to, const playout::Mode& m, const SendFormat::Now& s) : Sender(card, kTimecodes) {
         st40_tx_ops ops{};
         fill(ops, to, s.payload_types[2]);
         ops.type = ST40_TYPE_FRAME_LEVEL;
@@ -280,7 +280,8 @@ private:
 
 class CardOutput final : public playout::Output {
 public:
-    CardOutput(std::shared_ptr<MtlCard> card, std::shared_ptr<const Route> route, const Settings& s) : card_(std::move(card)), route_(std::move(route)), settings_(s) {
+    CardOutput(std::shared_ptr<MtlCard> card, std::shared_ptr<const Route> route, std::shared_ptr<const SendFormat> f)
+        : card_(std::move(card)), route_(std::move(route)), format_(f ? std::move(f) : std::make_shared<const SendFormat>()), sent_(format_->now()) {
         if (!route_) throw playout::OutputError("the output on the network card needs a route");
     }
     ~CardOutput() override { stop(); }
@@ -321,7 +322,8 @@ private:
 
     std::shared_ptr<MtlCard> card_;
     std::shared_ptr<const Route> route_;
-    const Settings settings_;
+    std::shared_ptr<const SendFormat> format_;
+    const SendFormat::Now sent_;
     playout::Mode mode_;
     int ch_ = 0;
     long long sets_ = 0;                        // of the card's clock, when this started
@@ -375,7 +377,7 @@ void CardOutput::follow() {
     for (auto& s : to)
         for (std::size_t p = card_->paths(); p < kPaths; ++p) s[p].reset();   // no such port
     auto& card = *card_;
-    const auto& s = settings_;
+    const auto& s = sent_;
     picture_.follow(to[0], [&card, m = mode_, s](const net::Stream& t) { return std::make_unique<PictureSender>(card, t, m, s); });
     sound_line_.follow(to[1], [&card, ch = ch_, s](const net::Stream& t) { return std::make_unique<SoundSender>(card, t, ch, s); });
     timecode_.follow(to[2], [&card, m = mode_, s](const net::Stream& t) { return std::make_unique<TimecodeSender>(card, t, m, s); });
@@ -451,6 +453,7 @@ void CardOutput::run() {
         }
         try {
             if (card_->sets() != sets_) throw playout::OutputError("the network card's clock was set anew");
+            if (format_->now() != sent_) throw playout::OutputError("the packing or the payload types were changed");
             const auto now = card_->now_ns();
             follow();
             load_sound(now);
@@ -586,8 +589,8 @@ void CardOutput::complete(std::int64_t now) {
 
 }  // namespace
 
-std::unique_ptr<playout::Output> MtlCard::output(std::shared_ptr<const Route> route, const Settings& s) {
-    return std::make_unique<CardOutput>(shared_from_this(), std::move(route), s);
+std::unique_ptr<playout::Output> MtlCard::output(std::shared_ptr<const Route> route, std::shared_ptr<const SendFormat> f) {
+    return std::make_unique<CardOutput>(shared_from_this(), std::move(route), std::move(f));
 }
 
 }  // namespace valid::net::card

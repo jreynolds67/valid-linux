@@ -7,6 +7,7 @@
 
 #include <mtl/mtl_api.h>
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
@@ -89,7 +90,8 @@ public:
     std::unique_ptr<ptp::CardClock> clock() override;
     void follower(const ptp::Follower* f) override { follower_ = f; }
     std::unique_ptr<Port> input(const profile::InputFormat& fmt, const std::atomic<bool>* stop, std::shared_ptr<const Route> route) override;
-    std::unique_ptr<playout::Output> output(std::shared_ptr<const Route> route, const Settings& s) override;
+    std::unique_ptr<playout::Output> output(std::shared_ptr<const Route> route, std::shared_ptr<const SendFormat> f) override;
+    std::string mac(std::size_t path) const override;
     int cores() const override;
 
     mtl_handle handle() const { return mt_; }
@@ -99,6 +101,8 @@ public:
     // A real card's. Linux's own ports stamp too, but by Linux's clock, which is not the one read here.
     bool can_stamp(std::size_t path) const { return ours_.at(path) && follower_ != nullptr; }
     const ptp::Follower* follower() const { return follower_; }
+    // Said once a port, not for each of its streams.
+    bool first_without_stamps(std::size_t path) { return !told_.at(path).exchange(true); }
     void log(const std::string& line) const { if (log_) log_(line); }
 
     std::int64_t now_ns() const { return static_cast<std::int64_t>(mtl_ptp_read_time_raw(mt_)); }
@@ -122,6 +126,7 @@ private:
     std::function<void(const std::string&)> log_;
     mtl_handle mt_ = nullptr;
     std::atomic<const ptp::Follower*> follower_{nullptr};
+    std::array<std::atomic<bool>, kPaths> told_{};
     std::atomic<bool> timed_{false};
     std::atomic<long long> sets_{0};
 

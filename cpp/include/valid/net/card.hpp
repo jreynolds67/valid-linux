@@ -52,8 +52,10 @@ public:
     virtual void follower(const ptp::Follower* f) = 0;
     // `fmt`: what is expected; the pictures say what comes. Follows `route`.
     virtual std::unique_ptr<Port> input(const profile::InputFormat& fmt, const std::atomic<bool>* stop, std::shared_ptr<const Route> route) = 0;
-    // `s`: packing and payload types.
-    virtual std::unique_ptr<playout::Output> output(std::shared_ptr<const Route> route, const Settings& s) = 0;
+    // `f`: once it changes the output stops, and is to be opened anew. None: the usual.
+    virtual std::unique_ptr<playout::Output> output(std::shared_ptr<const Route> route, std::shared_ptr<const SendFormat> f = nullptr) = 0;
+    // Of a port, as "aa-bb-cc-dd-ee-ff"; "" if it is not known.
+    virtual std::string mac(std::size_t path) const = 0;
     // Processors in use, each wholly.
     virtual int cores() const = 0;
 };

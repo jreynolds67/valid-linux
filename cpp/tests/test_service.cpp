@@ -82,6 +82,28 @@ void test_formats_offered() {
     expect(!loop("1080p59.94"), "1080p59.94 loopback accepted");
 }
 
+// The network card: what goes together, and that the clock follows without being named.
+void test_card_config() {
+    std::printf("the network card in the config\n");
+    const auto d = tmp_dir();
+    const std::string port = R"("interfaces":[{"name":"0000:3b:00.0","ip":"192.0.2.1","mask":"255.255.255.0"}])", in = R"({"type":"st2110","device":"card"})";
+    const auto cfg = [&](const std::string& inputs, const std::string& output, const std::string& network) {
+        write(d / "card.json", R"({"inputs":[)" + inputs + "]," + (output.empty() ? "" : R"("output":{"type":"st2110","device":")" + output + R"("},)") + R"("network":{)" + network + R"(},"profile_dir":"."})");
+        return d / "card.json";
+    };
+    const auto c = service::load_config(cfg(in + "," + in + "," + in + "," + in, "card", port + R"(,"card":{"cores":[2,3,4]})").string());
+    expect(c.uses_card && c.ptp_device == "card" && c.card_options.cores.size() == 3 && c.card_options.fec == "none", "four inputs, output and clock on it");
+    expect(c.inputs[3].route && c.inputs[3].route != c.inputs[0].route && c.output_route && c.send_format, "each with a route of its own");
+    expect(service::load_config(cfg(R"({"type":"st2110","device":"card","format":"1080i59.94"})", "", port).string()).inputs[0].generator.format.interlaced, "interlaced");
+    expect(!service::load_config(cfg(R"({"type":"st2110","device":"sim-output"})", "sim", port).string()).uses_card, "not used by the simulated network");
+    expect(service::load_config(cfg(R"({"type":"generator"})", "", port + R"(,"ptp":{"device":"card"})").string()).uses_card, "for its clock alone");
+    expect(throws(cfg(in, "card", "")), "without ports");
+    expect(throws(cfg(in, "card", port + R"(,"ptp":{"device":"sim"})")), "with another clock");
+    expect(throws(cfg(R"({"type":"st2110","device":"sim-output"})", "card", port)), "an input for the simulated output");
+    expect(throws(cfg(R"({"type":"st2110","device":"card","format":"1080p50"})", "", port)), "a format that is not offered");
+    expect(throws(cfg(in, "", port + R"(,"card":{"pace":1})")), "a setting there is not");
+}
+
 void test_json() {
     std::printf("json writer\n");
     json::Object o;
@@ -723,6 +745,7 @@ int main(int argc, char** argv) {
     } else {
         test_json();
         test_formats_offered();
+        test_card_config();
         test_live_buffer();
         test_config();
         test_calibration();
