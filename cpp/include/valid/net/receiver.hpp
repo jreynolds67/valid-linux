@@ -97,6 +97,8 @@ public:
     const profile::InputFormat& format() const { return fmt_; }   // as of the last picture taken in
     const Counts& counts() const { return n_; }
     transport::Reading transport() const { return timer_.reading(); }
+    // Of the card that the packets come in on.
+    void ptp(std::optional<bool> locked, std::optional<long long> margin_ns);
 
 private:
     struct Item {
@@ -127,6 +129,8 @@ private:
     Item current_;
     Counts n_;
     transport::Timer timer_;
+    std::optional<bool> ptp_locked_;
+    std::optional<long long> ptp_margin_ns_;
 
     // Sound: the next packet's number (unwrapped) and first sample.
     bool heard_ = false;
@@ -172,6 +176,8 @@ public:
     source::Unit next() override;
     // Both from any thread.
     transport::Reading transport() const override;
+    // PTP of the card whose clock the process goes by; nullopt: none.
+    std::optional<st2110::CardReport> ip_report() const override;
     Counts counts() const;
     std::optional<Paths> paths() const;
     source::Source* simulated() const { return port_->simulated(); }
@@ -180,6 +186,7 @@ private:
     std::unique_ptr<Port> port_;
     Receiver rx_;
     bool ended_ = false;
+    std::int64_t asked_ptp_ns_ = 0;
     mutable std::mutex m_;               // the three below
     profile::InputFormat fmt_;
     Counts counts_;

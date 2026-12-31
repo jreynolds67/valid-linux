@@ -211,6 +211,7 @@ void load_network(Config& c, const json::Value& doc, const fs::path& base) {
     for (auto& in : c.inputs)
         if (in.type == "st2110" && in.net_device != "sim") { in.route = std::make_shared<net::Route>(); any = true; }   // "sim" is its own sender
     if (c.output_enabled) { c.output_route = std::make_shared<net::Route>(); any = true; }
+    if (!any && doc.find("network") && !doc.find("nmos") && !net->find("interfaces") && !net->find("output")) return;   // it is about the clock only
     if (!any) throw std::runtime_error("there is nothing to connect: it needs an \"output\", or an input that listens to the network");
     c.network_enabled = true;
 }
@@ -329,6 +330,20 @@ Config load_config(const std::string& path) {
     c.clock.ntp_server = utc::kDefaultNtpServer;
     c.clock.fallback_server = utc::kDefaultNtpFallback;
     std::string clock_file = resolve(base, "clock_settings.json");
+    const auto* network = doc.find("network");
+    if (network && !network->is_object()) throw std::runtime_error(path + ": \"network\" must be an object");
+    if (const auto* p = network ? network->find("ptp") : nullptr) {
+        const std::string where = path + ": network.ptp";
+        if (!p->is_object()) throw std::runtime_error(where + " must be an object");
+        c.ptp_device = p->string("device").value_or("");
+        if (!c.ptp_device.empty() && c.ptp_device != "sim") throw std::runtime_error(where + ".device must be \"sim\": a real network card is not supported yet");
+        auto& l = c.ptp;
+        for (const auto& [key, to] : {std::pair{"poll_s", &l.poll_s}, std::pair{"window_s", &l.window_s}, std::pair{"lock_ns", &l.lock_ns},
+                                      std::pair{"silent_s", &l.silent_s}, std::pair{"steady_s", &l.steady_s}, std::pair{"hold_ppm", &l.hold_ppm}}) {
+            *to = p->number(key).value_or(*to);
+            if (!(*to > 0)) throw std::runtime_error(where + "." + key + " must be a number > 0");
+        }
+    }
     if (const auto* k = doc.find("clock")) {
         if (!k->is_object()) throw std::runtime_error(path + ": \"clock\" must be an object");
         c.clock.ntp_server = k->string("ntp_server").value_or(c.clock.ntp_server);
@@ -489,6 +504,7 @@ Config load_config(const std::string& path) {
             throw std::runtime_error(path + ": " + e.what());
         }
         c.nmos = node_options(c, c.network);
+        c.ptp.domain = c.network.ptp_domain;   // the one saved on the page, if any
     }
     // An old config's "display" (offset colour limits) is ignored: the page
     // colours offsets by the AV timing bar's own limits.
@@ -549,6 +565,10 @@ std::unique_ptr<playout::GeneratorOutput> open_output(const Config& cfg) {
     o.preroll_frames = cfg.output_preroll_frames;
     o.utc_now = [] { return utc::process_clock().now_ns(); };
     o.utc_quality = [] { return utc::quality(utc::process_clock().status()); };
+    o.ptp_good = [] {
+        const auto* card = utc::process_clock().card();
+        return !card || card->state().locked;
+    };
     try {
         o.name = "simulated ST 2110 output";
         o.live_name = "network output";
@@ -1233,11 +1253,28 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         if (c.server.empty()) k.add_null("ntp_server");
         else k.add("ntp_server", c.server);
         k.add("primary", c.primary).add("fallback", c.fallback).add("on_fallback", c.on_fallback);
-        k.add("synced", c.synced).add("offset_ms", c.checked_ns ? std::optional<double>(c.offset_ms) : std::nullopt, 3)
+        k.add("synced", c.synced).add("offset_ms", c.checked_ns ? std::optional<double>(c.os_offset_ms) : std::nullopt, 3)
+            .add("counter_ppm", c.counter_ppm, 2)
             .add("delay_ms", c.checked_ns ? std::optional<double>(c.delay_ms) : std::nullopt, 3)
             .add("stratum", c.stratum).add("input_on_utc", utc_of(l, 0).has_value());
         if (c.error.empty()) k.add_null("error");
         else k.add("error", c.error);
+        k.add("from", utc::from_name(c.from));
+        if (const auto* card = clock.card()) {
+            const auto p = card->state();
+            json::Object o;
+            o.add("card", card->describe()).add("locked", p.locked).add("grandmaster", p.facts.grandmaster).add("domain", p.facts.domain)
+                .add("error_us", c.from == utc::From::Ptp || c.from == utc::From::PtpHeld ? std::optional<double>(1e3 * c.ptp_error_ms) : std::nullopt, 3)
+                .add("offset_us", p.facts.offset_ns ? std::optional<double>(*p.facts.offset_ns * 1e-3) : std::nullopt, 3)
+                .add("read_error_us", p.readable ? std::optional<double>(p.read_error_ns * 1e-3) : std::nullopt, 3)
+                .add("minus_ntp_ms", c.ptp_minus_ntp_ms, 3)
+                .add("steps", p.steps).add("losses", p.losses);
+            if (p.why.empty()) o.add_null("why");
+            else o.add("why", p.why);
+            k.add_raw("ptp", o.str());
+        } else {
+            k.add_null("ptp");
+        }
         return k.str();
     };
     // How the generator output reaches the card; null without one.
@@ -1336,15 +1373,57 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         return json::Object().add("ref", rl.index + 1).add_raw("inputs", rows + "]").str();
     };
     bool clock_was_synced = false, clock_was_fallback = false;
+    auto clock_was_from = utc::From::Os;
+    long long card_steps = 0;
+    std::optional<int> odd_tai;
+    bool ptp_off_ntp = false;
+    // The time UTC is taken from, where there is a card with PTP.
+    auto check_card_clock = [&](double t, const utc::Status& c) {
+        const auto* card = clock.card();
+        if (!card) return;
+        const auto p = card->state();
+        char b[320];
+        if (c.from != clock_was_from) {
+            switch (c.from) {
+                case utc::From::Ptp: std::snprintf(b, sizeof b, "UTC is taken from PTP, grandmaster %s", p.facts.grandmaster.c_str()); break;
+                case utc::From::PtpHeld: std::snprintf(b, sizeof b, "PTP cannot be trusted: %s. UTC goes on from where it was", p.why.c_str()); break;
+                case utc::From::Ntp: std::snprintf(b, sizeof b, "UTC is taken from the time server %s: PTP is not locked", c.server.c_str()); break;
+                case utc::From::Os: std::snprintf(b, sizeof b, "UTC is taken from this computer's clock: neither PTP nor a time server"); break;
+            }
+            event(t, b);
+            clock_was_from = c.from;
+        }
+        if (p.steps != card_steps) {
+            std::snprintf(b, sizeof b, "the network card's clock jumped (%lld times so far)", p.steps);
+            event(t, b);
+            card_steps = p.steps;
+        }
+        // Time stamps count TAI; a grandmaster that thinks otherwise of UTC is set up wrong.
+        const auto tai = p.facts.tai_minus_utc_s;
+        if (p.locked && tai && *tai != utc::kTaiMinusUtcNs / 1000000000 && tai != odd_tai) {
+            std::snprintf(b, sizeof b, "the grandmaster says that UTC is %d s behind PTP time; it is %d s, which VALID uses. Check the grandmaster",
+                          *tai, int(utc::kTaiMinusUtcNs / 1000000000));
+            event(t, b);
+            odd_tai = tai;
+        }
+        // Another time altogether, not a matter of either's error.
+        const bool off = c.ptp_minus_ntp_ms && std::fabs(*c.ptp_minus_ntp_ms) > 500;
+        if (off && !ptp_off_ntp) {
+            std::snprintf(b, sizeof b, "PTP and the time server %s disagree by %+.3f s: one of them is wrong", c.server.c_str(), *c.ptp_minus_ntp_ms * 1e-3);
+            event(t, b);
+        }
+        if (c.ptp_minus_ntp_ms) ptp_off_ntp = off;
+    };
     auto check_clock = [&](double t) {
         const auto c = clock.status();
+        check_card_clock(t, c);
         if (c.primary.empty() && !clock_was_synced) return;
         if (c.synced == clock_was_synced && c.on_fallback == clock_was_fallback) return;
         clock_was_synced = c.synced;
         clock_was_fallback = c.on_fallback;
         char b[320];
         if (c.synced) std::snprintf(b, sizeof b, "clock synced to %s%s (offset %+.1f ms, round trip %.1f ms, stratum %d)",
-                                    c.on_fallback ? "fallback " : "", c.server.c_str(), c.offset_ms, c.delay_ms, c.stratum);
+                                    c.on_fallback ? "fallback " : "", c.server.c_str(), c.os_offset_ms, c.delay_ms, c.stratum);
         else std::snprintf(b, sizeof b, "clock lost sync with %s%s%s", c.server.c_str(), c.error.empty() ? "" : ": ", c.error.c_str());
         event(t, b);
     };
@@ -1729,7 +1808,7 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
                     ++sum.frames;
                     ++l.frames;
                     l.qr->push(u.frame, u.t_s);
-                    l.input_utc.observe(u.t_s, owned.arrived_ns);
+                    l.input_utc.observe(u.t_s, clock.paced_ns(owned.arrived_ns));
                     for (const auto& [et, text] : l.qr->take_events()) lane_event(l, et, text);
                     if (l.use_glass) glass_model_from_qr(l, u.t_s);
                     break;

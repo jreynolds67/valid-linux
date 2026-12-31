@@ -171,6 +171,8 @@ The rest, with their defaults:
 | `log.retention_days`, `log.max_file_mb` | 30, 256 | When old logs are deleted (0: never) and when a file is closed early. See INSTALL. |
 | `clock.ntp_server`, `clock.fallback_server` | `time.nist.gov`, `time.google.com` | Time servers for Latency and the QR code; `""` turns one off. Servers saved on the page win. |
 | `clock.interval_s`, `clock.max_delay_ms` | 64, 250 | How often they are asked, and the slowest answer that is used. |
+| `network.ptp.device` | none | The network card whose PTP clock UTC is taken from, ahead of the time servers. So far only `"sim"`, a simulated one. |
+| `network.ptp.poll_s`, `window_s`, `lock_ns`, `silent_s`, `steady_s`, `hold_ppm` | 0.25, 30, 1000, 5, 2, 1 | Limits for trusting the card's clock (`cpp/include/valid/ptp.hpp`). Provisional: not tried on a card yet. |
 | `clock.timecode_jam_time` | "00:00" | Local time of day, `"HH:MM"`, at which the generator's timecode is set to the exact time; use that of the house timecode. One saved on the page (Settings › Clock) wins. |
 | `clock.settings_file` | `clock_settings.json` | Where the page saves the servers and the jam time. |
 | `glass.distance_m` | 0 | Phone to microphone, up to 50 m: the sound's way is taken off the reading. 0 leaves it in. |
@@ -211,7 +213,7 @@ is saved on the page wins over the config and is kept in `settings_file`;
 | Setting | Default | What |
 |---|---|---|
 | `interfaces` | none | `[{"name": "ens1f0", "ip": "192.0.2.11", "mask": "255.255.255.0", "gateway": "..."}]`, the ports of the streams. A second one is blue: every stream is then one on two paths (ST 2022-7). `ip` and `mask` are given together, for a port that a driver of ours has and the system does not list (`mac` can be given too). |
-| `ptp.domain` | 0 | PTP domain, 0 to 127. |
+| `ptp.domain` | 0 | The plant's PTP domain, 0 to 127. A clock in another domain is not used. A change on the page counts at once. |
 | `output.video`, `output.audio`, `output.ancillary` | not sent | Multicast address and port (`"233.252.0.1:5004"`) to send to until the page or a controller gives another. With two interfaces a list of two, red and blue. Ancillary data (ST 2110-40) has the timecode. |
 | `output.packing` | `BPM` | Packing of the output's video, `BPM` or `GPM`. |
 | `output.payload_types` | 96, 97, 100 | `{"video": 96, "audio": 97, "ancillary": 100}`, all different, 96 to 127. |
@@ -332,6 +334,12 @@ reading as measured; the page shows 0 for anything below 0. More than 2 ms below
 with (0/5). When an input loses its signal, the source's name, Latency and
 Content are forgotten, since another source can come back; they return once the
 new one has been timed.
+
+The time comes from the network card's PTP clock while that is locked, and from
+the time servers otherwise. When PTP is lost, VALID goes on from it with a
+growing margin of error until the time servers are the better source. `clock` in
+the status says which is in use (`from`: `ptp`, `ptp_held`, `ntp` or `os`), and
+the log says when it changes. So far this runs on a simulated PTP clock only.
 
 **Transport timing** (`cpp/include/valid/transport.hpp`): each received
 frame's 90 kHz RTP timestamp (locked to PTP) is compared

@@ -94,6 +94,7 @@ int cmd_run(int argc, char** argv) {
     }
     // One clock for the reader and the generator (QR timestamps).
     utc::start_process_clock(cfg.clock);
+    if (cfg.ptp_device == "sim") utc::process_clock().use_card(std::make_unique<ptp::SimCardClock>(), cfg.ptp);
 
     std::vector<std::ostream*> out;
     std::unique_ptr<logfile::RotatingLog> file;
@@ -152,10 +153,20 @@ int cmd_run(int argc, char** argv) {
         return service::kError;
     };
     if (cfg.network_enabled) {
+        cfg.nmos.now_tai_ns = [] { return utc::process_clock().now_ns() + utc::kTaiMinusUtcNs; };
+        cfg.nmos.clock = []() -> std::optional<nmos::PtpClock> {
+            const auto* card = utc::process_clock().card();
+            if (!card) return std::nullopt;
+            const auto s = card->state();
+            if (s.facts.grandmaster.empty()) return std::nullopt;   // none heard so far
+            return nmos::PtpClock{s.facts.grandmaster, s.facts.domain, s.locked, s.facts.traceable};
+        };
         network = std::make_unique<service::Network>(cfg, [&web](const std::string& text) {
             if (web) web->add_note(text);
             else std::fprintf(stderr, "valid run: %s\n", text.c_str());
         });
+        // A domain set on the page moves the clock that runs.
+        network->on_ptp_domain([](int domain) { if (auto* card = utc::process_clock().card()) card->set_domain(domain); });
         network->start();
         if (network->port()) std::fprintf(stderr, "valid run: NMOS node on port %d\n", network->port());
         if (web) web->set_nmos({[&n = *network] { return n.status_json(); }, [&n = *network](const std::optional<std::string>& r) { n.set_registry(r); },

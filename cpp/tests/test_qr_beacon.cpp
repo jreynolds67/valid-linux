@@ -294,9 +294,15 @@ void test_clock() {
     ntp.server = "time.example";
     ntp.synced = true;
     ntp.delay_ms = 8;
-    expect(utc::score(utc::quality(ntp)) == 3 && utc::score(utc::quality(ntp, utc::PtpLock{true, 40.0})) == 5 &&
-               utc::score(utc::quality(ntp, utc::PtpLock{false, std::nullopt})) == 3,
-           "ours: NTP 8 ms round trip 3, PTP locked 5, PTP unlocked falls back to NTP");
+    ntp.from = utc::From::Ntp;
+    utc::Status ptp = ntp, held = ntp;
+    ptp.from = utc::From::Ptp;
+    held.from = utc::From::PtpHeld;
+    ptp.ptp_error_ms = held.ptp_error_ms = 0.001;
+    expect(utc::score(utc::quality(ntp)) == 3 && utc::score(utc::quality(ptp)) == 5 && utc::score(utc::quality(held)) == 4,
+           "ours: NTP 8 ms round trip 3, PTP locked 5, held after PTP was lost at most 4");
+    held.ptp_error_ms = 3;
+    expect(utc::score(utc::quality(held)) == 3, "and less as it grows old");
     ntp.synced = false;
     expect(utc::score(utc::quality(ntp)) == 0 && utc::score(utc::quality(utc::Status{})) == 0, "ours: unsynced or NTP off 0");
 

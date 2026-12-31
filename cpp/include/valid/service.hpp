@@ -67,6 +67,12 @@
 // found from the picture); phone_model keys K_cal ("GLASS:<model>"), since
 // each phone's screen and speaker latency differ (spec 8.3).
 //
+// "network" {"ptp": {"device": "sim", "domain": 0}} takes the time from a network card's PTP clock, so far
+// a simulated one, while that can be trusted, and else from "clock" (NTP).
+// "domain" is the plant's PTP domain (0 if left out). The limits of what is
+// trusted have settings too, by the names in ptp::Settings (valid/ptp.hpp); their
+// defaults are provisional until a real card was measured.
+//
 // "generator" adds the ident text editor to the web UI (spec 15.6; needs
 // "web"). Text is saved to text_file; fonts are the .ttf/.otf files in
 // fonts_dir. An output_dir in an older config is ignored. See genpanel.hpp.
@@ -169,6 +175,9 @@ struct Config {
     // "clock": NTP for absolute latency (valid/utc.hpp): time.nist.gov, then
     // time.google.com, unless configured or saved from Settings.
     utc::ClockConfig clock;
+    // "network.ptp": the network card's clock (valid/ptp.hpp); empty device: none.
+    std::string ptp_device;
+    ptp::Settings ptp;
     int timecode_jam_min = 0;   // timecode::set_process_jam at the start
 
     std::string profile_path, profile_dir;  // at most one (exactly one in VALID mode)

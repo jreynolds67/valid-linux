@@ -617,11 +617,22 @@ static void settings() {
     {   // kept
         const auto c = load();
         CHECK(c.network.ptp_domain == 127 && c.network.nmos && c.network.paths() == 2 && c.network_config.ptp_domain == 0);
+        CHECK(c.ptp.domain == 127);   // the saved one is what the clock starts with
+        utc::Clock clock(c.clock);
+        clock.use_card(std::make_unique<ptp::SimCardClock>(), c.ptp);
+        const auto follows = [&](int domain) { return soon([&] { const auto p = clock.card()->state(); return p.locked && p.facts.domain == domain; }); };
+        CHECK(follows(127));
         service::Network n(c, note);
+        n.on_ptp_domain([&](int x) { clock.card()->set_domain(x); });
         n.start();
+        const auto losses = [&] { return clock.card()->state().losses; };
+        CHECK(losses() == 0);           // told the same again: nothing is lost
+        CHECK(set(n, R"({"network":{"ptp":{"domain":7}}})") && follows(7) && losses() == 1);
+        CHECK(load().ptp.domain == 7);
         CHECK(to(c.output_route, Essence::Ancillary, 0) == "233.252.0.3:5004 192.0.2.1" && to(c.inputs[0].route, Essence::Audio, 0) == "233.252.0.2:5010");
         n.set(nullptr);
         CHECK(n.settings() == c.network_config && !fs::exists(d / "network_settings.json"));
+        CHECK(follows(0));
     }
     {   // an interface that has no address yet: said, and used once it is there
         const auto c = load(R"("network":{"interfaces":[{"name":"no-such-port"}]})");

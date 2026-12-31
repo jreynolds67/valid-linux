@@ -98,7 +98,7 @@ target_include_directories(valid_transport PUBLIC include)
 
 # Wall-clock time (NTP) for absolute latency, and thread priority: shared by
 # reader and generator.
-add_library(valid_utc src/utc.cpp src/low_priority.cpp)
+add_library(valid_utc src/utc.cpp src/ptp.cpp src/low_priority.cpp)
 target_include_directories(valid_utc PUBLIC include)
 find_package(Threads REQUIRED)
 target_link_libraries(valid_utc PUBLIC Threads::Threads)
@@ -348,7 +348,8 @@ add_executable(test_net_service tests/test_net_service.cpp)
 target_link_libraries(test_net_service PRIVATE valid_core)
 add_test(NAME net_service COMMAND test_net_service "${CMAKE_CURRENT_SOURCE_DIR}/..")
 add_test(NAME net_service_output COMMAND test_net_service "${CMAKE_CURRENT_SOURCE_DIR}/.." output)
-set_tests_properties(net_service net_service_output PROPERTIES RUN_SERIAL TRUE)   # its generators run in real time
+add_test(NAME net_service_ptp COMMAND test_net_service "${CMAKE_CURRENT_SOURCE_DIR}/.." ptp)
+set_tests_properties(net_service net_service_output net_service_ptp PROPERTIES RUN_SERIAL TRUE)   # its generators run in real time
 
 # NMOS against a registry of our own that drops, refuses and fails; and what
 # a controller's connections do to the readings ("route").
@@ -440,6 +441,11 @@ target_link_libraries(test_utc PRIVATE valid_utc)
 # wake the test's time server.
 add_test(NAME utc COMMAND test_utc)
 set_tests_properties(utc PROPERTIES RUN_SERIAL TRUE)
+
+add_executable(test_ptp tests/test_ptp.cpp)
+target_link_libraries(test_ptp PRIVATE valid_utc)
+add_test(NAME ptp COMMAND test_ptp)
+set_tests_properties(ptp PROPERTIES RUN_SERIAL TRUE)   # times itself
 
 add_executable(test_jpeg tests/test_jpeg.cpp)
 target_link_libraries(test_jpeg PRIVATE valid_core)

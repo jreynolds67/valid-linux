@@ -773,6 +773,27 @@ with a standard deviation of 2 of 255 levels the readings of the damaged
 pictures lie within 0.11 ms (0.32 before), with 4 levels within 0.25 (0.39).
 Noise alone changes nothing: the readings are the same as without this step.
 
+## 6.24 The operating system's clock is not steady enough for Latency (2026-12-30)
+
+**What was seen.** On the Windows PC our own output, looped back, read a
+Latency about 0.5 ms below 0 for hours after a start.
+
+**Cause.** An operating system that follows a time server corrects its clock by
+running it fast or slow, by up to 500 ppm. Latency compares two times taken
+seconds apart: when the picture was made and when it arrived. At 70 ppm the two
+no longer fit.
+
+**Fix.** Every time in VALID is taken from a counter that nothing corrects
+(`utc::system_ns()`, on Linux `CLOCK_MONOTONIC_RAW`), and `utc::Clock` takes
+that to UTC: from the network card's PTP clock where there is one, else from
+the time servers. It also learns the counter's rate. The QR code's time is taken
+anew from this clock instead of being left up to 0.2 ms off.
+
+**Checked** with simulated clocks (`test_utc`, `test_ptp`), not on a card: a
+counter 80 ppm off PTP gives UTC within 0.01 µs of the simulated truth. Lost
+PTP, a stepping clock, a silent or changed grandmaster and a wrong domain are
+each noticed.
+
 ## 7. Not yet verified
 
 - **Native 1080p59.94 render (§3.5).** The deployment format. The decoder

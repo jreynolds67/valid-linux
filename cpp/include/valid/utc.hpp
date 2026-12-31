@@ -5,11 +5,17 @@
 // needs the UTC time each frame and audio sample arrived, so it needs a
 // clock it trusts and a way to put each source's timeline on it.
 //
-//   Clock     system time corrected by NTP. A background thread asks a time
-//             server (SNTP, RFC 4330) every interval, keeps the best of the
-//             recent replies (the one with the shortest round trip) and
-//             applies its offset, as Glass does with its own clock. Its
-//             status says whether the time is good enough for latency.
+//   Clock     this machine's steady counter put on UTC by NTP. A background
+//             thread asks a time server (SNTP, RFC 4330) every interval, keeps
+//             the best of the recent replies (the one with the shortest round
+//             trip) and applies its offset, as Glass does with its own clock.
+//             From all of them it learns how fast the counter runs, so that
+//             the time holds between replies too. Its status says whether the
+//             time is good enough for latency.
+//             With a network card that follows PTP (use_card()), the card's
+//             clock puts the counter on UTC instead. When PTP is lost the
+//             counter goes on at the rate it had, until the time server is the
+//             better of the two by their own error estimates.
 //   Timeline  maps a source's own seconds (a card's stream time, the
 //             generator's frame count) onto UTC, from when units arrive:
 //             a unit can never arrive before it happened, so the smallest
@@ -20,11 +26,14 @@
 // error matters only against another box or a phone.
 #pragma once
 
+#include "valid/ptp.hpp"
+
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -32,8 +41,17 @@
 
 namespace valid::utc {
 
-// System time, ns since 1970 UTC.
+// This machine's time, ns since 1970: the operating system's clock as it was
+// at the first call, and from there the steady counter. It is not the system
+// clock: Windows and ntpd correct that one by running it up to 500 ppm fast or
+// slow, for hours after a start. Times taken seconds apart, as Latency needs,
+// then do not fit: at 70 ppm our own output read about 0.5 ms below 0 on the
+// card (docs/FINDINGS.md 6.24). Clock's correction takes this to UTC.
 std::int64_t system_ns();
+// The operating system's clock itself.
+std::int64_t os_ns();
+// For tests: another clock in place of the operating system's; nullptr = back.
+void set_os_clock(std::int64_t (*now)());
 
 // One SNTP exchange.
 struct Sample {
@@ -49,12 +67,21 @@ struct Sample {
 // most timeout_s.
 Sample query(const std::string& server, double timeout_s = 1.0);
 
+// What UTC is taken from now.
+enum class From { Os, Ntp, Ptp, PtpHeld };   // PtpHeld: PTP is lost, the counter goes on from it
+const char* from_name(From f);               // "os", "ntp", "ptp", "ptp_held"
+
 struct Status {
-    std::string server;          // the server in use; empty = NTP off, system time as it is
+    From from = From::Os;
+    double ptp_error_ms = 0;     // Ptp and PtpHeld: how far off it can be
+    std::optional<double> ptp_minus_ntp_ms;   // both known: PTP's UTC less the time server's
+    std::string server;          // the server in use; empty = NTP off, the operating system's time
     std::string primary, fallback;   // as configured
     bool on_fallback = false;    // the primary failed its last query; the fallback answered
     bool synced = false;         // a good reply within the last 4 intervals
-    double offset_ms = 0;        // correction being applied
+    double offset_ms = 0;        // correction being applied to system_ns(), now
+    std::optional<double> counter_ppm;   // how fast this machine's counter runs against the server, once learned
+    double os_offset_ms = 0;     // how far the operating system's clock is behind UTC now
     double delay_ms = 0;         // round trip of the reply it came from
     int stratum = 0;
     std::int64_t checked_ns = 0; // last reply, 0 = none yet
@@ -83,18 +110,48 @@ public:
 
     // Corrected UTC, ns since 1970.
     std::int64_t now_ns() const;
-    // The correction now_ns() applies to system time.
-    std::int64_t offset_ns() const { return offset_ns_.load(std::memory_order_relaxed); }
+    // UTC of a time taken with system_ns() lately.
+    std::int64_t to_utc(std::int64_t system) const;
+    // That time at the pace of UTC: without the counter's own rate, once it is
+    // known, and never with a jump. It is not UTC yet: add offset_ns(), which
+    // is constant between replies. For times that are compared over seconds
+    // (Timeline), where a new correction must hold at once for all of them.
+    std::int64_t paced_ns(std::int64_t system) const;
+    std::int64_t offset_ns() const { return map().offset_ns; }
     Status status() const;
     // For tests: apply a sample as if it had come from the server.
     void feed(const Sample& s);
     // Changes the servers while running (the web UI's Settings). The
     // samples so far are dropped and the primary is asked at once.
     void set_servers(const std::string& primary, const std::string& fallback);
+    // Goes by this card's PTP clock whenever that can be trusted; for good.
+    // Once, before others ask for card().
+    void use_card(std::unique_ptr<ptp::CardClock> card, const ptp::Settings& settings = {}, bool start = true);
+    // The card in use; null: none. It lives as long as the Clock.
+    ptp::Follower* card() const { return card_.get(); }
 
 private:
     void run();
+    void follow_os();   // mu_ held: no reply to go by, so the operating system's time
     void feed_from(const Sample& s, const std::string& server);   // mu_ held
+    void learn_rate();   // mu_ held
+    void feed_ptp(const ptp::Fix& f);
+    void choose(std::int64_t now);   // mu_ held: whether PTP, held, is still the better one
+    double ptp_error_s(std::int64_t now) const;   // mu_ held
+    double ntp_error_s(std::int64_t now) const;   // mu_ held; infinite without a time server
+    // mu_ held: from `now` on UTC is `utc` at `at`, and the counter needs `rate`.
+    void go_by(std::int64_t at, std::int64_t utc, double rate, std::int64_t now);
+
+    // system_ns() to UTC: paced = system + gained + rate * (system - since),
+    // UTC = paced + offset.
+    struct Map {
+        std::int64_t since_ns = 0, gained_ns = 0, offset_ns = 0;
+        double rate = 0;
+        std::int64_t paced(std::int64_t system) const;
+    };
+    // The output's thread asks while it has a picture to send: it never waits.
+    Map map() const;
+    void set_map(const Map& m);   // mu_ held
 
     ClockConfig cfg_;
     unsigned long generation_ = 0;   // set_servers() count
@@ -107,10 +164,20 @@ private:
     std::map<std::string, std::deque<Sample>> history_;
     std::map<std::string, int> replies_;   // good ones since set_servers()
     std::optional<Sample> used_;           // the reply the correction is from
+    std::deque<Sample> trend_;             // replies of trend_server_ the rate is learned from
+    std::string trend_server_;
+    bool rate_known_ = false;
+    double ntp_rate_ = 0;                  // the map's, while the time server is gone by
+    std::optional<ptp::Fix> fix_;          // the last that PTP was locked at
+    From from_ = From::Os;
+    double hold_ppm_ = 0;
     int primary_fails_ = 0;       // in a row
     Status status_;
-    std::atomic<std::int64_t> offset_ns_{0};
+    std::atomic<std::uint64_t> map_seq_{0};   // odd: being written
+    std::atomic<std::int64_t> map_since_{0}, map_gained_{0}, map_offset_{0};
+    std::atomic<double> map_rate_{0};
     std::thread thread_;
+    std::unique_ptr<ptp::Follower> card_;  // last: its thread feeds the rest
 };
 
 // How good a clock's time is, for the "(n/5)" beside a latency (the
@@ -129,16 +196,11 @@ struct Quality {
 // without an error estimate NTP scores 4 and PTP 5. None is 0.
 int score(const Quality& q);
 
-// A PTP lock as a card reports it (ST 2110): locked, and the margin of
-// error of its PLL if known.
-struct PtpLock {
-    bool locked = false;
-    std::optional<double> margin_ns;
-};
-// Our own clock's quality: PTP when the card is locked, else NTP while
-// synced (error = half the round trip of the reply in use, and the drift since
-// it came), else None. The service passes NTP only so far.
-Quality quality(const Status& ntp, const std::optional<PtpLock>& ptp = std::nullopt);
+// Our own clock's quality: PTP while the card is locked; once it is lost, the
+// time that is held counts as no better than NTP, by its growing error; else NTP
+// while synced (error = half the round trip of the reply in use, and the drift
+// since it came), else None.
+Quality quality(const Status& s);
 
 // ST 2110 RTP timestamps (SMPTE 2059-1): a 32-bit count of 90 kHz ticks of
 // PTP time (TAI since 1970), rolling over every ~13.3 h. Unwraps one onto

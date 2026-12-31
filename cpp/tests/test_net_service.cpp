@@ -1,9 +1,10 @@
 // VALID with simulated ST 2110 network inputs: configuration, and two of them
 // read in real time, each with a generator and an offset of its own.
 //
-//   test_net_service <repo root> [output]
+//   test_net_service <repo root> [output | ptp]
 //
 // output: instead, both hear what VALID's own output sends.
+// ptp: the same, with UTC from the (simulated) network card's PTP clock.
 #include "valid/gen/loopback.hpp"
 #include "valid/json.hpp"
 #include "valid/net/receiver.hpp"
@@ -39,8 +40,9 @@ int main(int argc, char** argv) {
     const fs::path root = argv[1];
     const auto d = fs::temp_directory_path() / ("valid_net_service_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fs::create_directories(d);
+    std::string network;
     const auto config = [&](const std::string& inputs, const std::string& output = {}) {
-        std::ofstream(d / "c.json") << R"({"inputs":[)" + inputs + "]," + (output.empty() ? "" : "\"output\":" + output + ",") + R"("mode":"VALID","status_interval_s":5,"clock":{"ntp_server":""},"profile_dir":")" +
+        std::ofstream(d / "c.json") << R"({"inputs":[)" + inputs + "]," + (output.empty() ? "" : "\"output\":" + output + ",") + R"("mode":"VALID","status_interval_s":5,"clock":{"ntp_server":""},)" + network + R"("profile_dir":")" +
                                            (root / "docs" / "profiles").generic_string() + "\"}";
         return service::load_config((d / "c.json").string());
     };
@@ -63,10 +65,33 @@ int main(int argc, char** argv) {
     CHECK(refused(listens, R"({"type":"decklink","device":"mock","format":"720p59.94"})"));
     CHECK(refused(listens, R"({"type":"st2110","device":"0","format":"720p59.94"})"));
 
-    if (argc > 2 && std::string(argv[2]) == "output") {
+    const char* const sim = R"({"type":"st2110","device":"sim","format":"720p59.94"})";
+    for (const char* bad : {R"({"domain":128})", R"({"domain":-1})", R"({"domain":1.5})", R"({"device":"eth0"})", R"({"lock_ns":0})", "7"}) {
+        network = std::string("\"network\":{\"ptp\":") + bad + "},";
+        CHECK(refused(sim));
+    }
+    network = R"("network":{"ptp":{"device":"sim","domain":5,"lock_ns":250}},)";
+    {
+        const auto c = config(sim);
+        CHECK(c.ptp_device == "sim" && c.ptp.domain == 5 && c.ptp.lock_ns == 250);
+    }
+    network.clear();
+    CHECK(config(sim).ptp_device.empty() && config(sim).ptp.domain == 0);
+
+    const bool ptp = argc > 2 && std::string(argv[2]) == "ptp";
+    if (ptp || (argc > 2 && std::string(argv[2]) == "output")) {
+        auto fault = std::make_shared<valid::ptp::SimCardClock::Fault>();
+        if (ptp) {
+            network = R"("network":{"ptp":{"device":"sim","domain":5}},)";
+        }
         // The generator's output, heard by both inputs, one of 8 channels.
-        const auto cfg = config(std::string(listens) + R"(,{"type":"st2110","device":"sim-output","channels":8})",
+        auto cfg = config(std::string(listens) + R"(,{"type":"st2110","device":"sim-output","channels":8})",
                                 R"({"type":"st2110","device":"sim","format":"720p59.94","offset_ms":3})");
+        // At the counter's own rate: the simulated network stamps by the counter, so a
+        // card clock that runs away from it would not be the clock of these streams.
+        for (auto& in : cfg.inputs) in.route = nullptr;   // all hear all: nobody connects them here
+        cfg.output_route = nullptr;
+        if (ptp) utc::process_clock().use_card(std::make_unique<valid::ptp::SimCardClock>(fault), cfg.ptp);
         std::atomic<bool> stop{false};
         const auto sent = service::open_output(cfg);
         const auto a = service::open_source(cfg.inputs[0], &stop), b = service::open_source(cfg.inputs[1], &stop);
@@ -74,19 +99,52 @@ int main(int argc, char** argv) {
         std::ostringstream out;
         std::thread timer([&] {
             std::this_thread::sleep_for(std::chrono::seconds(35));
+            if (ptp) {
+                fault->unlocked = true;   // lost: UTC goes on from it
+                std::this_thread::sleep_for(std::chrono::seconds(12));
+            }
             stop = true;
         });
         const auto sum = service::run(cfg, std::vector<source::Source*>{a.get(), b.get()}, {&out}, stop, nullptr, sent.get());
         timer.join();
         CHECK(sum.exit_code == 0);
-        std::map<int, json::Value> last;
+        std::map<int, json::Value> last, by_ptp;   // by_ptp: before PTP was lost
         std::istringstream is(out.str());
+        int taken = 0, given_up = 0;
         for (std::string l; std::getline(is, l);) {
             auto v = json::parse(l);
-            if (v.string("type") == "status") last[static_cast<int>(v.number("input").value_or(0))] = v;
-            if (v.string("type") == "event") std::printf("  %s\n", v.string("text").value_or("").c_str());
+            const int n = static_cast<int>(v.number("input").value_or(0));
+            if (v.string("type") == "status") {
+                last[n] = v;
+                if (v.find("clock")->string("from") == "ptp") by_ptp[n] = v;
+            }
+            if (v.string("type") != "event") continue;
+            const auto text = v.string("text").value_or("");
+            std::printf("  %s\n", text.c_str());
+            taken += text.find("UTC is taken from PTP") != std::string::npos;
+            given_up += text.find("PTP cannot be trusted") != std::string::npos;
         }
-        CHECK(last.size() == 2);
+        CHECK(last.size() == 2 && by_ptp.size() == (ptp ? 2u : 0u));
+        CHECK(taken == (ptp ? 1 : 0) && given_up == taken);
+        for (const bool held : {false, true}) {
+            for (auto& [n, s] : held ? last : by_ptp) {
+                if (!ptp) break;
+                const auto* c = s.find("clock");
+                const auto* card = c->find("ptp");
+                const auto* tr = s.find("transport");
+                const auto& row = s.find("video_timing")->find("inputs")->as_array()[static_cast<std::size_t>(n - 1)];
+                std::printf("input %d: UTC from %s, counter %.2f ppm, error %.3f us, score %.0f, latency %.3f ms, transport %s %+.1f us, %s\n", n,
+                            c->string("from").value_or("?").c_str(), c->number("counter_ppm").value_or(NAN), card->number("error_us").value_or(NAN),
+                            row.number("our_score").value_or(-1), row.number("latency_ms").value_or(NAN), tr->string("state").value_or("?").c_str(),
+                            tr->number("offset_us").value_or(NAN), json::dump(*tr).c_str());
+                CHECK(c->string("from") == (held ? "ptp_held" : "ptp") && card->find("locked")->as_bool() == !held && card->number("domain") == 5.0);
+                CHECK(std::abs(c->number("counter_ppm").value_or(1e9)) < 1);
+                CHECK(held || row.number("our_score") == 5.0);
+                CHECK(std::abs(row.number("latency_ms").value_or(1e9)) < 1);
+                CHECK(tr->find("ptp_locked")->as_bool() == !held);
+                CHECK(tr->string("state") == (held ? "UNLOCKED" : "MEASURING") && (held || std::abs(tr->number("offset_us").value_or(1e9)) < 12));
+            }
+        }
         for (auto& [n, s] : last) {
             int locked = 0, right = 0;
             for (const auto& c : s.find("channels")->as_array()) {
@@ -101,7 +159,8 @@ int main(int argc, char** argv) {
             CHECK(locked == (n == 1 ? 16 : 8) && right == locked);
             CHECK(std::abs(row.number("latency_ms").value_or(1e9)) < 3.0 && std::abs(row.number("content_ms").value_or(1e9)) < 0.01);
             CHECK(o->number("late") == 0.0 && o->number("reopens") == 0.0 && o->find("error")->is_null());
-            CHECK(s.find("network")->number("sound_lost") == 0.0 && std::abs(s.find("transport")->number("offset_us").value_or(1e9)) < 12);
+            CHECK(s.find("network")->number("sound_lost") == 0.0);
+            CHECK(ptp || std::abs(s.find("transport")->number("offset_us").value_or(1e9)) < 12);
         }
         std::printf("net service, output: %s\n", failures ? "FAIL" : "all checks passed");
         return failures ? 1 : 0;
