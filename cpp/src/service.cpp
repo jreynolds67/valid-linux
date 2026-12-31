@@ -1,4 +1,6 @@
 #include "valid/service.hpp"
+
+#include "valid/network.hpp"
 #include "valid/idents.hpp"
 
 #include "valid/net/sim_output.hpp"
@@ -154,101 +156,63 @@ gen::GeneratorConfig parse_generator(const json::Value& in, const fs::path& base
     return g;
 }
 
-// What a controller can connect: the inputs that listen to the network, and
-// the output. Each gets the route that its port will follow.
-void load_nmos(Config& c, const json::Value& n, const fs::path& base, const std::string& where) {
-    auto& o = c.nmos;
-    try {
-        const auto add = [&](const json::Value& v) {
-            if (!v.is_string()) throw std::runtime_error("registry must be an address or a list of addresses");
-            if (!v.as_string().empty()) o.registries.push_back(nmos::base_url(v.as_string()));
-        };
-        if (const auto* r = n.find("registry")) {
-            if (r->is_array()) for (const auto& v : r->as_array()) add(v);
-            else add(*r);
+// The network's settings, and the routes that the inputs which listen to the
+// network and the output follow from then on (network.hpp).
+void load_network(Config& c, const json::Value& doc, const fs::path& base) {
+    static const json::Value none = json::parse("{}");
+    const auto* net = doc.find("network");
+    const auto* n = doc.find("nmos");
+    net::Settings usual;
+    usual.nmos = n && n->is_object() && !n->find("enabled");   // the object alone turns it on
+    c.network = c.network_config = net::parse_settings(doc, usual);
+    if (!net) net = &none;
+    if (!n) n = &none;
+    const auto file = net->string("settings_file").value_or("network_settings.json");
+    c.network_file = file.empty() ? "" : resolve(base, file);
+    std::error_code ec;
+    if (!c.network_file.empty() && fs::exists(c.network_file, ec)) {
+        try {
+            c.network = net::parse_settings(json::parse_file(c.network_file), c.network_config);
+        } catch (const std::exception& e) {
+            throw std::runtime_error(c.network_file + ": " + e.what());
         }
-        o.label = n.string("label").value_or(o.label);
-        o.host = n.string("host").value_or(o.host);
-        o.address = n.string("address").value_or("");
-        // One value, or a list of them.
-        const auto each = [&](const char* key, const auto& f) {
-            const auto* v = n.find(key);
-            if (!v || v->is_null()) return;
-            if (v->is_array()) for (const auto& x : v->as_array()) f(x);
-            else f(*v);
-        };
-        o.paths.clear();
-        each("interface", [&](const json::Value& v) {
-            nmos::PathConfig p;
-            if (v.is_string()) p.interface = v.as_string();
-            else if (v.is_object()) {
-                p.interface = v.string("name").value_or("");
-                p.ip = v.string("ip").value_or("");
-                p.mac = v.string("mac").value_or("");
-            }
-            if (p.interface.empty() && p.ip.empty()) throw std::runtime_error("interface must be a name, an address, or an object with \"name\" and \"ip\"");
-            o.paths.push_back(std::move(p));
-        });
-        if (o.paths.empty()) o.paths.emplace_back();
-        if (o.paths.size() > net::kPaths) throw std::runtime_error("interface can be two at most, red and blue");
-        each("system", [&](const json::Value& v) {
-            if (!v.is_string()) throw std::runtime_error("system must be an address or a list of addresses");
-            if (!v.as_string().empty()) o.systems.push_back(nmos::base_url(v.as_string()));
-        });
-        const double port = n.number("port").value_or(o.port);
-        if (!(port >= 0 && port <= 65535 && port == std::floor(port))) throw std::runtime_error("port must be 0-65535");
-        o.port = static_cast<int>(port);
-        o.state_file = resolve(base, n.string("state_file").value_or("nmos_state.json"));
-
-        for (auto& in : c.inputs) {
-            if (in.type != "st2110" || in.net_device == "sim") continue;   // "sim" is its own sender
-            in.route = std::make_shared<net::Route>();
-            const std::string name = "Input " + std::to_string(in.index + 1), key = "input" + std::to_string(in.index + 1);
-            for (const auto e : {net::Essence::Video, net::Essence::Audio}) {
-                nmos::ReceiverConfig r;
-                const bool video = e == net::Essence::Video;
-                r.key = key + (video ? "/video" : "/audio");
-                r.label = o.label + " " + name + (video ? " video" : " audio");
-                r.group = name;
-                r.essence = e;
-                r.route = in.route;
-                if (video)
-                    for (const auto& f : gen::all_formats())
-                        if (f.offered()) r.formats.push_back({f.name, f.width, f.height, f.fps_num, f.fps_den, f.interlaced});
-                o.receivers.push_back(std::move(r));
-            }
-        }
-        if (c.output_enabled) {
-            c.output_route = std::make_shared<net::Route>();
-            const auto& f = c.output_generator.format;
-            std::vector<std::pair<std::string, int>> used;
-            for (const auto e : {net::Essence::Video, net::Essence::Audio, net::Essence::Ancillary}) {
-                nmos::SenderConfig s;
-                const std::string kind = e == net::Essence::Video ? "video" : e == net::Essence::Audio ? "audio" : "ancillary";
-                const std::string setting = "output_" + kind;
-                each(setting.c_str(), [&](const json::Value& v) { s.to.push_back(nmos::multicast_address(v.is_string() ? v.as_string() : "", setting)); });
-                if (s.to.empty() && e == net::Essence::Ancillary) continue;   // then it is not sent
-                if (s.to.size() != o.paths.size())
-                    throw std::runtime_error(setting + (o.paths.size() == 2 ? " must be a list of two multicast addresses, one for each interface" : " must be one multicast address: there is one interface"));
-                for (const auto& a : s.to) {
-                    if (std::find(used.begin(), used.end(), a) != used.end()) throw std::runtime_error(setting + ": " + a.first + ":" + std::to_string(a.second) + " is given twice");
-                    used.push_back(a);
-                }
-                s.key = "output/" + kind;
-                s.label = o.label + " Output " + kind;
-                s.group = "Output";
-                s.essence = e;
-                s.route = c.output_route;
-                s.format = {f.name, f.width, f.height, f.fps_num, f.fps_den, f.interlaced};
-                s.channels = gen::kChannels;
-                o.senders.push_back(std::move(s));
-            }
-        }
-        if (o.receivers.empty() && o.senders.empty())
-            throw std::runtime_error("there is nothing to connect: it needs an \"output\", or an input that listens to the network");
-    } catch (const std::exception& e) {
-        throw std::runtime_error(where + ": " + e.what());
     }
+    for (const char* moved : {"interface", "output_video", "output_audio", "output_ancillary"})
+        if (n->find(moved)) throw std::runtime_error(std::string("nmos.") + moved + " is now in \"network\": \"interfaces\", and \"output\" with \"video\", \"audio\" and \"ancillary\"");
+
+    // One value, or a list of them.
+    const auto each = [](const json::Value& of, const char* key, const auto& f) {
+        const auto* v = of.find(key);
+        if (!v || v->is_null()) return;
+        if (v->is_array()) for (const auto& x : v->as_array()) f(x);
+        else f(*v);
+    };
+    auto& o = c.nmos;
+    o.host = n->string("host").value_or(o.host);
+    o.state_file = resolve(base, n->string("state_file").value_or("nmos_state.json"));
+    each(*n, "registry", [&](const json::Value& v) {
+        if (!v.is_string()) throw std::runtime_error("nmos.registry must be an address or a list of addresses");
+        if (!v.as_string().empty()) o.registries.push_back(nmos::base_url(v.as_string()));
+    });
+    if (const auto* out = net->find("output")) {
+        std::vector<std::pair<std::string, int>> used;
+        for (std::size_t e = 0; e < net::kEssences; ++e) {
+            const std::string kind = e == 0 ? "video" : e == 1 ? "audio" : "ancillary", setting = "network.output." + kind;
+            each(*out, kind.c_str(), [&](const json::Value& v) {
+                const auto a = nmos::multicast_address(v.is_string() ? v.as_string() : "", setting);
+                if (std::find(used.begin(), used.end(), a) != used.end()) throw std::runtime_error(setting + ": " + a.first + ":" + std::to_string(a.second) + " is given twice");
+                used.push_back(a);
+                c.output_to[e].push_back(a);
+            });
+            if (c.output_to[e].size() > net::kPaths) throw std::runtime_error(setting + " can be two addresses at most, red and blue");
+        }
+    }
+    bool any = false;
+    for (auto& in : c.inputs)
+        if (in.type == "st2110" && in.net_device != "sim") { in.route = std::make_shared<net::Route>(); any = true; }   // "sim" is its own sender
+    if (c.output_enabled) { c.output_route = std::make_shared<net::Route>(); any = true; }
+    if (!any) throw std::runtime_error("there is nothing to connect: it needs an \"output\", or an input that listens to the network");
+    c.network_enabled = true;
 }
 
 }  // namespace
@@ -518,10 +482,13 @@ Config load_config(const std::string& path) {
         c.web.generator = c.panel_enabled;
         c.web.fonts_dir = o.fonts_dir;
     }
-    if (const auto* n = doc.find("nmos")) {
-        if (!n->is_object()) throw std::runtime_error(path + ": \"nmos\" must be an object");
-        c.nmos_enabled = get_bool(*n, "enabled", true, path);
-        if (c.nmos_enabled) load_nmos(c, *n, base, path + ": nmos");
+    if (doc.find("network") || doc.find("nmos")) {
+        try {
+            load_network(c, doc, base);
+        } catch (const std::exception& e) {
+            throw std::runtime_error(path + ": " + e.what());
+        }
+        c.nmos = node_options(c, c.network);
     }
     // An old config's "display" (offset colour limits) is ignored: the page
     // colours offsets by the AV timing bar's own limits.

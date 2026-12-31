@@ -427,30 +427,44 @@ std::string local_address_towards(const std::string& base) {
     return ok ? text_of(me.sin_addr) : std::string();
 }
 
-NetInterface interface_of(const std::string& ip_or_name) {
-    NetInterface r;
+namespace {
+
+std::vector<NetInterface> all_interfaces() {
+    std::vector<NetInterface> out;
 #ifndef _WIN32
     ifaddrs* all = nullptr;
-    if (getifaddrs(&all) != 0) return r;
+    if (getifaddrs(&all) != 0) return out;
     for (const auto* i = all; i; i = i->ifa_next) {
         if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET) continue;
-        const std::string ip = text_of(reinterpret_cast<const sockaddr_in*>(i->ifa_addr)->sin_addr);
-        if (ip != ip_or_name && i->ifa_name != ip_or_name) continue;
+        NetInterface r;
         r.name = i->ifa_name;
-        r.ip = ip;
+        r.ip = text_of(reinterpret_cast<const sockaddr_in*>(i->ifa_addr)->sin_addr);
+        if (i->ifa_netmask) r.mask = text_of(reinterpret_cast<const sockaddr_in*>(i->ifa_netmask)->sin_addr);
         std::ifstream f("/sys/class/net/" + r.name + "/address");
         std::string mac;
         if (f >> mac && mac.size() == 17 && mac != "00:00:00:00:00:00") {
             std::replace(mac.begin(), mac.end(), ':', '-');
             r.mac = lower(mac);
         }
-        break;
+        out.push_back(std::move(r));
     }
     freeifaddrs(all);
-#else
-    (void)ip_or_name;
 #endif
-    return r;
+    return out;
+}
+
+}  // namespace
+
+NetInterface interface_of(const std::string& ip_or_name) {
+    for (auto& i : all_interfaces())
+        if (i.ip == ip_or_name || i.name == ip_or_name) return i;
+    return {};
+}
+
+std::vector<NetInterface> interfaces() {
+    auto all = all_interfaces();
+    std::erase_if(all, [](const NetInterface& i) { return i.ip.starts_with("127."); });
+    return all;
 }
 
 }  // namespace valid::nmos

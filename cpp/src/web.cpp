@@ -1412,13 +1412,15 @@ void Server::set_nmos(Nmos n) {
 // The NMOS registry's state and what is connected; PUT {"registry"} uses
 // another registry ("": none), DELETE goes back to the config's. PUT {"output"}
 // sends the output's streams elsewhere (Node::set_output), null to where the
-// config says.
+// config says; {"input"} connects inputs (Node::set_input); {"settings"} changes
+// the network's (net::parse_settings), null back to the config's.
 void Server::handle_nmos(Client& c, const std::string& method, const std::string& body, const std::string& content_type,
                          const std::string& origin, const std::string& host, const std::string& auth) {
     std::lock_guard<std::mutex> lk(nmos_m_);
     const auto reply = [&] {
         return json::Object().add_raw("access", generator_access_json(auth, c.loopback && loopback_host(host)))
-            .add_raw("nmos", nmos_.status ? nmos_.status() : R"({"enabled":false})").str();
+            .add_raw("nmos", nmos_.status ? nmos_.status() : "null")
+            .add_raw("network", nmos_.settings ? nmos_.settings() : "null").str();
     };
     if (method == "GET" || method == "HEAD") {
         c.out = json_response(200, "OK", reply());
@@ -1430,12 +1432,23 @@ void Server::handle_nmos(Client& c, const std::string& method, const std::string
     }
     if (!authorize_generator(c, method == "DELETE" ? std::string("application/json") : content_type, origin, host, auth)) return;
     try {
-        if (!nmos_.status) throw std::invalid_argument("NMOS is not turned on in the config file");
+        if (!nmos_.status) throw std::invalid_argument("the config file has no \"network\"");
         std::optional<std::string> to;
         if (method == "PUT") {
             const auto v = json::parse(body);
             if (const auto* out = v.find("output")) {
                 nmos_.set_output(out->is_null() ? nullptr : out, c.peer);
+                c.out = json_response(200, "OK", reply());
+                return;
+            }
+            if (const auto* in = v.find("input")) {
+                nmos_.set_input(*in, c.peer);
+                c.out = json_response(200, "OK", reply());
+                return;
+            }
+            if (const auto* s = v.find("settings")) {
+                nmos_.set_settings(s->is_null() ? nullptr : s);
+                add_note(std::string("network settings ") + (s->is_null() ? "back to the config's" : "changed") + " (" + c.peer + ")");
                 c.out = json_response(200, "OK", reply());
                 return;
             }
