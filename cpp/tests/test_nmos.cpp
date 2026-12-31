@@ -596,6 +596,7 @@ static void settings() {
         CHECK(!input(n, R"([{"input":1,"kind":"video","to":["233.252.0.1"]},{"input":1,"kind":"audio","to":["10.0.0.1"]}])") && to(in, Essence::Video, 0) == "-");
         CHECK(input(n, R"([{"input":1,"kind":"video","to":["233.252.0.1 from 127.0.0.1"]},{"input":1,"kind":"audio","channels":8,"bits":16,"to":["233.252.0.2:5010"]}])"));
         CHECK(to(in, Essence::Video, 0) == "233.252.0.1:5004 127.0.0.1" && to(in, Essence::Audio, 0) == "233.252.0.2:5010");
+        CHECK(in->sound() == (net::SoundFormat{8, 16, 0}));   // as typed on the page
         const auto ends = json::parse(n.status_json());
         bool seen = false;
         for (const auto& x : ends.find("connections")->as_array())
@@ -647,6 +648,7 @@ static void settings() {
         CHECK(set(n, R"({"network":{"ptp":{"domain":7}}})") && follows(7) && losses() == 1);
         CHECK(load().ptp.domain == 7);
         CHECK(to(c.output_route, Essence::Ancillary, 0) == "233.252.0.3:5004 192.0.2.1" && to(c.inputs[0].route, Essence::Audio, 0) == "233.252.0.2:5010");
+        CHECK(c.inputs[0].route->sound() == (net::SoundFormat{8, 16, 0}));
         n.set(nullptr);
         CHECK(n.settings() == c.network_config && !fs::exists(d / "network_settings.json"));
         CHECK(follows(0));
