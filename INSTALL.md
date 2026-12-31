@@ -3,8 +3,9 @@
 The product is one C++20 program, `valid` (in `cpp/`): the measurement
 service with its built-in web UI, ST 2110 input and output (simulated so far),
 file analysis and the generator. **Linux is the target**, with a plain network
-card. It also builds and passes the tests on Windows and macOS. How to set the
-appliance up on Linux is written when the card is in.
+card. It also builds and passes the tests on Windows and macOS. How to start
+VALID at boot on Linux is under "Start at boot and restart on failure"; what
+the network card needs is written when the card is in.
 
 The retired Python code is kept, frozen, in `python_deprecated/`. It is only
 needed to export the C++ acceptance vectors (see "Tests" below) and for the
@@ -99,8 +100,53 @@ in separately:
 that is missing at start or fails mid-run is re-opened every 5 s (the UI
 shows NO_INPUT with the reason), a stalled input shows NO_INPUT within
 2 s, and the log file rotates daily (see below). A crash or a killed
-process still needs the OS to start it again. On Windows, use Task
-Scheduler (it needs no extra software):
+process still needs the OS to start it again.
+
+#### Linux (Ubuntu 24.04)
+
+`deploy/linux/install.sh` puts VALID in `/opt/valid` and runs it as the
+systemd service `valid`, under a user of its own:
+
+```sh
+sudo deploy/linux/install.sh --config my.json   # the first time
+sudo deploy/linux/install.sh                    # a newer build: configuration, page settings and logs stay
+sudo deploy/linux/install.sh --remove           # no longer at boot; /opt/valid stays
+```
+
+Relative paths in the configuration are relative to `/opt/valid/config`, so
+`../docs/profiles`, `../logs/valid.jsonl` and `../fonts` are right as they are in
+the examples. To try it without a card:
+`--config config/valid.st2110-loop.example.json`.
+
+| | |
+|---|---|
+| Stop it on purpose (until the next boot) | `sudo systemctl stop valid` |
+| Start it, or use an edited `/opt/valid/config/valid.json` | `sudo systemctl restart valid` |
+| Is it running, how often did it start again | `systemctl status valid`, `systemctl show -P NRestarts valid` |
+| Why it ended | `journalctl -u valid` |
+| Back to the program before the last update | `sudo deploy/linux/install.sh --binary /opt/valid/valid.previous` |
+| Change a service setting, such as the wait before a new start | `sudo systemctl edit valid` (an update keeps it) |
+
+- It starts again 5 s after any end other than `systemctl stop`, without a
+  limit on the number of times.
+- It does not wait for the network, the time server, an NMOS registry or a
+  card: the page is there at once, and VALID tries the others again itself.
+- The installer turns off suspend and hibernate, because Ubuntu Desktop can suspend a
+  PC that nobody is signed in to. It also keeps Ubuntu's automatic
+  updates from restarting VALID when they replace a library; the next start of
+  VALID or the PC uses the new one.
+- `log.stdout` is not used here. Set `log.file`, or no readings are kept.
+- A program that hangs without ending is not started again.
+- In the PC's BIOS, set it to power on after a power cut.
+- What the network card needs from the service (memory, access to the
+  card) is not in it yet.
+
+`sudo deploy/linux/test_install.sh` checks all this on a machine without
+VALID, and removes it again. GitHub runs it when these files change.
+
+#### Windows
+
+Use Task Scheduler (it needs no extra software):
 
 1. *Create Task…*, name it `valid`. Select **Run whether user is logged on
    or not** and **Run with highest privileges**.
@@ -143,8 +189,8 @@ the script follows `C:\valid\logs\valid-loopback.jsonl`, the log of the
 loopback example. Closing the window does not stop VALID.
 
 `valid run` exits with code 0 only when asked to stop (or when a file input
-ends); any other exit is a failure. On a Mac or Linux bench, launchd
-(`KeepAlive`) or systemd (`Restart=always`, `RestartSec=5`) do the same.
+ends); any other exit is a failure. On a Mac, launchd (`KeepAlive`) does the
+same.
 
 ### Log files
 
