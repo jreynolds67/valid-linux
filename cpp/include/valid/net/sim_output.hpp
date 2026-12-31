@@ -10,8 +10,10 @@
 #include "valid/net/merge.hpp"
 #include "valid/net/receiver.hpp"
 #include "valid/net/route.hpp"
+#include "valid/net/sound.hpp"
 #include "valid/playout/output.hpp"
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -41,7 +43,7 @@ public:
         std::int64_t arrival_tai_ns = 0;
         int width = 0, height = 0, channels = 0;
         std::shared_ptr<const std::vector<std::uint8_t>> v210;
-        std::vector<double> samples;                // interleaved
+        std::vector<std::uint8_t> sound;            // the payload: L24, `channels` of it
         std::vector<std::uint8_t> anc;              // the payload: anc.hpp
         bool complete = true;                       // picture: no packet lost on the way
         int path = 0;                               // the network it is on: 0 red, 1 blue
@@ -141,10 +143,13 @@ public:
     std::string end_reason() const override { return "stopped"; }
     void want_color(bool on) override { color_ = on; }
     std::optional<Paths> paths() const override;
+    std::string sound_refused() const override;
+    Stamps stamps() const override { return Stamps::Simulated; }
 
 private:
     std::shared_ptr<SimWire::Tap> tap_;
     profile::InputFormat fmt_;
+    std::array<SoundDecoder, kPaths> sound_;
     const std::atomic<bool>* stop_;
     std::shared_ptr<const Route> route_;
     unsigned version_ = 0;
@@ -152,7 +157,6 @@ private:
     Merge merge_;
     bool color_ = false;
     std::vector<std::uint8_t> luma_, cb_, cr_;
-    std::vector<double> samples_;
 };
 
 }  // namespace valid::net

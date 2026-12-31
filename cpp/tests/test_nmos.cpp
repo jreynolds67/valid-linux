@@ -434,6 +434,23 @@ static void two_paths() {
     CHECK(c.patch(vr + "staged", connect_body(sdp["video"], sender["video"])).code == 200);
     CHECK(to(f.in, Essence::Video, 0) == "233.252.0.1:5004" && to(f.in, Essence::Video, 1) == "233.252.1.1:5006" && f.in->get(Essence::Video)[1]->source == "198.51.100.1");
     CHECK(c.patch(vr + "staged", connect_body(sdp["data"], sender["data"])).code == 400);
+    {   // How the sound is packed comes with its addresses, and goes with them.
+        CHECK(!f.in->sound());
+        CHECK(c.patch(ar + "staged", connect_body(sdp["audio"], sender["audio"])).code == 200);
+        CHECK(f.in->sound() == (net::SoundFormat{16, 24, 0.125}));
+        auto other = sdp["audio"];
+        const auto at = other.find("L24/48000/16");
+        CHECK(at != std::string::npos);
+        other.replace(at, 12, "L16/48000/8");
+        other.erase(other.find("a=ptime"), other.find("\r\n", other.find("a=ptime")) + 2 - other.find("a=ptime"));
+        CHECK(c.patch(ar + "staged", connect_body(other, sender["audio"])).code == 200);
+        CHECK(f.in->sound() == (net::SoundFormat{8, 16, 0}));
+        CHECK(c.patch(ar + "staged", R"({"transport_params":[{"multicast_ip":"233.252.0.77"},{"multicast_ip":"233.252.1.77"}],"activation":{"mode":"activate_immediate"}})").code == 200);
+        CHECK(on(f.in->get(Essence::Audio)) && !f.in->sound());   // another sender: its SDP is not here
+        other.replace(other.find("L16/48000/8"), 11, "L16/48000/99");
+        CHECK(c.patch(ar + "staged", connect_body(other, sender["audio"])).code == 400);
+        CHECK(!f.in->sound());
+    }
     // One path off, by hand; then a sender that has one path only.
     CHECK(c.patch(vr + "staged", R"({"transport_params":[{"rtp_enabled":false},{}],"activation":{"mode":"activate_immediate"}})").code == 200);
     CHECK(to(f.in, Essence::Video, 0) == "-" && to(f.in, Essence::Video, 1) == "233.252.1.1:5006");
@@ -579,6 +596,7 @@ static void settings() {
         CHECK(!input(n, R"([{"input":1,"kind":"video","to":["233.252.0.1"]},{"input":1,"kind":"audio","to":["10.0.0.1"]}])") && to(in, Essence::Video, 0) == "-");
         CHECK(input(n, R"([{"input":1,"kind":"video","to":["233.252.0.1 from 127.0.0.1"]},{"input":1,"kind":"audio","channels":8,"bits":16,"to":["233.252.0.2:5010"]}])"));
         CHECK(to(in, Essence::Video, 0) == "233.252.0.1:5004 127.0.0.1" && to(in, Essence::Audio, 0) == "233.252.0.2:5010");
+        CHECK(in->sound() == (net::SoundFormat{8, 16, 0}));   // as typed on the page
         const auto ends = json::parse(n.status_json());
         bool seen = false;
         for (const auto& x : ends.find("connections")->as_array())
@@ -630,6 +648,7 @@ static void settings() {
         CHECK(set(n, R"({"network":{"ptp":{"domain":7}}})") && follows(7) && losses() == 1);
         CHECK(load().ptp.domain == 7);
         CHECK(to(c.output_route, Essence::Ancillary, 0) == "233.252.0.3:5004 192.0.2.1" && to(c.inputs[0].route, Essence::Audio, 0) == "233.252.0.2:5010");
+        CHECK(c.inputs[0].route->sound() == (net::SoundFormat{8, 16, 0}));
         n.set(nullptr);
         CHECK(n.settings() == c.network_config && !fs::exists(d / "network_settings.json"));
         CHECK(follows(0));

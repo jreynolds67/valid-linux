@@ -262,7 +262,7 @@ static void whole_program(const fs::path& root) {
     for (const auto e : {net::Essence::Video, net::Essence::Audio, net::Essence::Ancillary}) {
         const int last = static_cast<int>(e) + 1;
         cfg.output_route->set(e, {address(0, last), address(1, last)});
-        if (e != net::Essence::Ancillary) cfg.inputs[0].route->set(e, {address(0, last), address(1, last)});
+        if (e != net::Essence::Ancillary) cfg.inputs[0].route->set(e, {address(0, last), address(1, last)}, net::SoundFormat{16, 24, 0.125});
     }
 
     // Both paths lose 2 % each from the fourth second on; 20-28 s only blue is there, 36-44 s only red.

@@ -27,18 +27,36 @@ struct Address {
 using Stream = std::array<std::optional<Address>, kPaths>;
 inline bool on(const Stream& s) { return s[0] || s[1]; }
 
+// How a sender packs its sound (its SDP says so; the packets do not).
+struct SoundFormat {
+    int channels = 0;
+    int bits = 24;        // a sample: 16 or 24
+    double ptime_ms = 0;  // of a packet; 0: not known
+    bool operator==(const SoundFormat&) const = default;
+};
+
 // Shared by whoever sets it and the port, each from its own thread.
 class Route {
 public:
     using All = std::array<Stream, kEssences>;
-    void set(Essence e, Stream s) {
+    struct Now { All to; std::optional<SoundFormat> sound; };
+    // `sound`: with Essence::Audio, how what is sent there is packed; nullopt:
+    // not known, and then an input does not guess, it takes no sound.
+    void set(Essence e, Stream s, std::optional<SoundFormat> sound = std::nullopt) {
         std::lock_guard<std::mutex> lk(m_);
         all_[static_cast<std::size_t>(e)] = std::move(s);
+        if (e == Essence::Audio) sound_ = sound;
         ++version_;
     }
     All get() const {
         std::lock_guard<std::mutex> lk(m_);
         return all_;
+    }
+    std::optional<SoundFormat> sound() const { return now().sound; }
+    // Addresses and format as they belong together.
+    Now now() const {
+        std::lock_guard<std::mutex> lk(m_);
+        return {all_, sound_};
     }
     Stream get(Essence e) const { return get()[static_cast<std::size_t>(e)]; }
     // Changes with every set(): cheap to look at for each packet.
@@ -47,6 +65,7 @@ public:
 private:
     mutable std::mutex m_;
     All all_;
+    std::optional<SoundFormat> sound_;
     std::atomic<unsigned> version_{1};
 };
 
