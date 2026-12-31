@@ -172,7 +172,6 @@ The rest, with their defaults:
 | `clock.ntp_server`, `clock.fallback_server` | `time.nist.gov`, `time.google.com` | Time servers for Latency and the QR code; `""` turns one off. Servers saved on the page win. |
 | `clock.interval_s`, `clock.max_delay_ms` | 64, 250 | How often they are asked, and the slowest answer that is used. |
 | `network.ptp.device` | none | The network card whose PTP clock UTC is taken from, ahead of the time servers. So far only `"sim"`, a simulated one. |
-| `network.ptp.domain` | 0 | The plant's PTP domain, 0 to 127. A clock in another domain is not used. |
 | `network.ptp.poll_s`, `window_s`, `lock_ns`, `silent_s`, `steady_s`, `hold_ppm` | 0.25, 30, 1000, 5, 2, 1 | Limits for trusting the card's clock (`cpp/include/valid/ptp.hpp`). Provisional: not tried on a card yet. |
 | `clock.timecode_jam_time` | "00:00" | Local time of day, `"HH:MM"`, at which the generator's timecode is set to the exact time; use that of the house timecode. One saved on the page (Settings › Clock) wins. |
 | `clock.settings_file` | `clock_settings.json` | Where the page saves the servers and the jam time. |
@@ -198,21 +197,40 @@ A real network card comes later.
 
 The output takes the same generator settings as the loopback input.
 
-### NMOS
+### Network and NMOS
 
-With an `"nmos"` object in the config (`config/valid.nmos.example.json`) VALID
-registers with the plant's NMOS registry (IS-04 v1.3 or v1.2), and a controller
-connects its inputs and moves its output (IS-05 v1.1 and v1.0). It does this for
-the output and for inputs on device `sim-output`, so far on the simulated network.
+A `"network"` or `"nmos"` object in the config (`config/valid.nmos.example.json`,
+or an empty one) gives the output and the inputs on device `sim-output` addresses,
+so far on the simulated network. Everything but the output's first addresses can
+be entered in Settings › 2110 / NMOS, behind the generator password: the network
+interfaces with their IP addresses, the PTP domain, the stream settings, NMOS, and
+what each input listens to. Where the output sends is in Generator › NMOS. What
+is saved on the page wins over the config and is kept in `settings_file`;
+"Use config settings" goes back. Connections stay when settings change.
+
+`"network"`:
 
 | Setting | Default | What |
 |---|---|---|
-| `registry` | none | `"host:port"`, or a list of them, best first: the next is used when one fails. Can be changed in Settings › NMOS. |
-| `output_video`, `output_audio` | required with an `output` | Multicast address and port (`"233.252.0.1:5004"`) to send to until a controller, or Generator › NMOS, gives another. With two interfaces a list of two, red and blue. |
-| `output_ancillary` | not sent | The same for the ancillary data (ST 2110-40), which has the timecode. |
+| `interfaces` | none | `[{"name": "ens1f0", "ip": "192.0.2.11", "mask": "255.255.255.0", "gateway": "..."}]`, the ports of the streams. A second one is blue: every stream is then one on two paths (ST 2022-7). `ip` and `mask` are given together, for a port that a driver of ours has and the system does not list (`mac` can be given too). |
+| `ptp.domain` | 0 | The plant's PTP domain, 0 to 127. A clock in another domain is not used. A change on the page counts at once. |
+| `output.video`, `output.audio`, `output.ancillary` | not sent | Multicast address and port (`"233.252.0.1:5004"`) to send to until the page or a controller gives another. With two interfaces a list of two, red and blue. Ancillary data (ST 2110-40) has the timecode. |
+| `output.packing` | `BPM` | Packing of the output's video, `BPM` or `GPM`. |
+| `output.payload_types` | 96, 97, 100 | `{"video": 96, "audio": 97, "ancillary": 100}`, all different, 96 to 127. |
+| `settings_file` | `network_settings.json` | What is saved on the page. |
+
+An input's address is `233.252.0.1:5004`, or `233.252.0.1:5004 from 192.0.2.20`
+for one sender only. For sound the number of channels and bits must be the
+sender's: packets do not say them.
+
+With `"nmos"` VALID registers with the plant's NMOS registry (IS-04 v1.3 or v1.2),
+and a controller connects its inputs and moves its output (IS-05 v1.1 and v1.0).
+
+| Setting | Default | What |
+|---|---|---|
+| `registry` | none | `"host:port"`, or a list of them, best first: the next is used when one fails. |
 | `port` | 3212 | Port of the Node and Connection APIs. It must be open to the registry and controllers. |
-| `address` | found | This machine's address as others reach it. Left out: the one used towards the registry. |
-| `interface` | that of `address` | Network interface of the streams, by name or address. A list of two makes every input and output stream one on two paths, red and blue (ST 2022-7). A port the system does not list, because a driver of ours has it, is given as `{"name": "red", "ip": "192.0.2.11", "mac": "..."}`. |
+| `address` | found | This machine's address as others reach it, which can be on another port than the streams. Left out: the one used towards the registry. |
 | `system` | none | `"host:port"` of the plant's system server (IS-09), or a list. Asked once at the start, again until it answers. |
 | `host` | `0.0.0.0` | Address to listen on. The APIs have no password: whoever reaches the port can connect the inputs. |
 | `label` | `VALID` | Name shown in controllers. |
@@ -222,7 +240,7 @@ An input that was never connected hears nothing. Connecting it to another source
 is a break like any other and clears its readings; the same connection made again
 disturbs nothing. When the registry refuses one resource, the others stay
 registered, what it refers to is checked in the registry and sent again if missing,
-and the reason is shown in Settings › NMOS (`log` in `/api/nmos` has the last 100
+and the reason is shown in Settings › 2110 / NMOS (`log` in `/api/nmos` has the last 100
 exchanges).
 
 With one interface everything runs on red alone. With two (ST 2022-7) each packet
@@ -250,7 +268,7 @@ because VALID refuses one.
 
 `"timecode": true` in `output`, or Generator › Picture › Send timecode on the
 page, gives every picture the time of day as SMPTE timecode, for the ancillary data
-(ST 2110-40, sent when NMOS has an `output_ancillary`). The time is that of the QR
+(ST 2110-40, sent when it has an address). The time is that of the QR
 code's clock, in the PC's time zone. It is drop-frame at 29.97 and 59.94, which gains about 0.09 s a day, so like house
 timecode it is jammed once a day: set to the exact time at the jam sync time
 (Settings › Clock, behind the generator password) and counted from there until
@@ -578,7 +596,7 @@ reload.
 | `GET /api/listen.stream?l=1&r=2` | Sound of two channels (`r` left out: one on both sides), or of all with `mix=all` |
 | `GET /api/controls`, `POST /api/controls/<id>` | The controls; the body is `{"value": …}` |
 | `GET`/`PUT`/`DELETE /api/clock` | Time servers: read, save, back to the config's |
-| `GET`/`PUT`/`DELETE /api/nmos` | NMOS: state and connections; `{"registry": "host:port"}` to use another registry; `{"output": [{"kind": "video", "on": true, "to": ["233.252.0.1:5004"]}]}` to send elsewhere (kinds `video`, `audio`, `data`; an address for each path, `""` for none), `null` to where the config says; `DELETE`: back to the config's registry |
+| `GET`/`PUT`/`DELETE /api/nmos` | Network and NMOS: settings, state and connections; `{"settings": …}` in the form `GET` gives to change the settings, `null` for the config's; `{"input": [{"input": 1, "kind": "audio", "to": ["233.252.0.2:5004"], "channels": 16, "bits": 24}]}` to connect an input; `{"registry": "host:port"}` to use another registry; `{"output": [{"kind": "video", "on": true, "to": ["233.252.0.1:5004"]}]}` to send elsewhere (kinds `video`, `audio`, `data`; an address for each path, `""` for none), `null` to where the config says; `DELETE`: back to the config's registry |
 | `GET`/`PUT /api/labels` | Channel names |
 | `GET`/`PUT`/`DELETE /api/ui` | Default columns: read, save, back to the config's |
 | `GET`/`PUT /api/generator` | Generator state; the `PUT` saves the text |

@@ -85,10 +85,12 @@ int main(int argc, char** argv) {
             network = R"("network":{"ptp":{"device":"sim","domain":5}},)";
         }
         // The generator's output, heard by both inputs, one of 8 channels.
-        const auto cfg = config(std::string(listens) + R"(,{"type":"st2110","device":"sim-output","channels":8})",
+        auto cfg = config(std::string(listens) + R"(,{"type":"st2110","device":"sim-output","channels":8})",
                                 R"({"type":"st2110","device":"sim","format":"720p59.94","offset_ms":3})");
         // At the counter's own rate: the simulated network stamps by the counter, so a
         // card clock that runs away from it would not be the clock of these streams.
+        for (auto& in : cfg.inputs) in.route = nullptr;   // all hear all: nobody connects them here
+        cfg.output_route = nullptr;
         if (ptp) utc::process_clock().use_card(std::make_unique<valid::ptp::SimCardClock>(fault), cfg.ptp);
         std::atomic<bool> stop{false};
         const auto sent = service::open_output(cfg);
