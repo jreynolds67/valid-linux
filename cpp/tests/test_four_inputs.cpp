@@ -6,8 +6,9 @@
 //
 // readings: lip sync, from generators that wait for the analysis, so that the
 // machine's speed does not matter.
-// timing: Content and Latency, which need real time. A machine that is too slow
-// loses pictures there; its readings may then be few, but not wrong.
+// timing: Content and Latency, which need real time. Where the machine is too
+// small to send in time beside four inputs (GitHub's Windows machines, 4
+// cores: "ran out of sound"), readings may be few, but none may be wrong.
 #include "sim_loop.hpp"
 #include "valid/gen/loopback.hpp"
 #include "valid/json.hpp"
@@ -140,6 +141,7 @@ int main(int argc, char** argv) {
 
     std::map<std::size_t, json::Value> last;
     std::vector<int> readings(count), wrong(count), lost(count);
+    bool sender_failed = false;   // it said so itself; an input that loses something is a fault
     std::istringstream is(log.str());
     for (std::string text; std::getline(is, text);) {
         auto l = json::parse(text);
@@ -149,6 +151,7 @@ int main(int argc, char** argv) {
             const auto what = l.string("text").value_or("");
             if (what.find("measurement state reset") != std::string::npos || what.find("generator out") != std::string::npos || what.find("did not arrive") != std::string::npos)
                 std::printf("  %s\n", what.c_str());
+            sender_failed = sender_failed || what.rfind("generator out", 0) == 0;
             for (std::size_t i = 0; i < count; ++i)
                 lost[i] += what.find("measurement state reset") != std::string::npos && (count == 1 || what.rfind("input " + std::to_string(i + 1) + ":", 0) == 0);
         }
@@ -167,7 +170,7 @@ int main(int argc, char** argv) {
         for (const auto& c : s.find("channels")->as_array()) locked += c.string("status") == "LOCKED";
         std::printf("input %zu: %d channels LOCKED at the end, %d LOCKED readings, %d wrong, %d resets\n", n + 1, locked, readings[n], wrong[n], lost[n]);
         CHECK(wrong[n] == 0);
-        CHECK(readings[n] >= 32 && locked == 16);
+        CHECK(sender_failed || (readings[n] >= 32 && locked == 16 && lost[n] == 0));
         if (!timing) continue;
         const auto& rows = s.find("video_timing")->find("inputs")->as_array();
         CHECK(rows.size() == count && s.find("video_timing")->number("ref") == static_cast<double>(n + 1));
