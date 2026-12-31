@@ -110,8 +110,8 @@ ctest --test-dir build/cpp --output-on-failure
 ```
 
 The tests need `ffmpeg` and `curl` on PATH. The full run takes about 10 minutes on a laptop, mostly the loopback, generator round trip and
-vector tests. Media tests skip without `media/`; CI runs the rest on Linux
-and Windows, shared out over several machines (`.github/workflows/ctest.yml`),.
+vector tests. Media tests skip without `media/`; CI runs the rest on Linux,
+shared out over several machines (`.github/workflows/ctest.yml`).
 
 ### The `valid` command
 

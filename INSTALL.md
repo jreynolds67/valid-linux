@@ -3,9 +3,10 @@
 The product is one C++20 program, `valid` (in `cpp/`): the measurement
 service with its built-in web UI, ST 2110 input and output,
 file analysis and the generator. **Linux is the target**, with a plain network
-card. It also builds and passes the tests on Windows and macOS. How to start
-VALID at boot on Linux is under "Start at boot and restart on failure"; what
-the network card needs is in `deploy/linux/card/README.md`.
+card. It can also be built on Windows and macOS, but GitHub's checks run on
+Linux only. How to start VALID at boot on Linux is under "Start at boot and
+restart on failure"; what the network card needs is in
+`deploy/linux/card/README.md`.
 
 The retired Python code is kept, frozen, in `python_deprecated/`. It is only
 needed to export the C++ acceptance vectors (see "Tests" below) and for the
@@ -77,7 +78,7 @@ ctest --test-dir build/cpp -C Release --output-on-failure
 The tests need `ffmpeg` and `curl` on PATH. Tests that need the reference
 media (`live_frames_*`, `glass_*` and part of `service`) skip when `media/`
 is missing; vector tests skip when `build/vectors` is missing. CI
-(`.github/workflows/ctest.yml`) runs the whole suite on Linux and Windows
+(`.github/workflows/ctest.yml`) runs the whole suite on Ubuntu 24.04
 without media. **Run it with media before merging anything that changes
 decoding or analysis.**
 
