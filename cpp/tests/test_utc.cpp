@@ -5,6 +5,8 @@
 //     unsynchronised server
 //   - Clock applies the offset of the shortest round trip, and reports not
 //     synced before any reply
+//   - Schedule asks servers no faster than they allow (ntpd's own rule, replayed),
+//     and a slow first reply from the fallback is put right 5 s later
 //   - Timeline recovers a source's mapping onto UTC from arrivals that are
 //     late by random amounts, follows a drifting source, and starts again
 //     when the source's time steps back
@@ -16,8 +18,11 @@
 #include <cstdio>
 #include <cstring>
 #include <random>
+#include <algorithm>
+#include <functional>
 #include <string>
 #include <thread>
+#include <vector>
 
 #ifdef _WIN32
 #include <winsock2.h>
@@ -89,6 +94,53 @@ struct FakeServer {
     std::string addr() const { return "127.0.0.1:" + std::to_string(port); }
 };
 
+// Answers until it is destroyed: refuses with RATE, or is late with its first reply.
+struct BusyServer {
+    sock_t s;
+    int port = 0;
+    std::atomic<int> asked{0};
+    std::atomic<bool> stop{false};
+    std::thread th;
+    BusyServer(bool refuse, int first_late_ms) {
+        s = socket(AF_INET, SOCK_DGRAM, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        bind(s, reinterpret_cast<sockaddr*>(&a), sizeof a);
+        socklen_t len = sizeof a;
+        getsockname(s, reinterpret_cast<sockaddr*>(&a), &len);
+        port = ntohs(a.sin_port);
+        th = std::thread([=, this] {
+            while (!stop) {
+                fd_set fds;
+                FD_ZERO(&fds);
+                FD_SET(s, &fds);
+                timeval tv{0, 50000};
+                if (select(static_cast<int>(s) + 1, &fds, nullptr, nullptr, &tv) <= 0) continue;
+                unsigned char req[48], rep[48] = {};
+                sockaddr_in from{};
+                socklen_t fl = sizeof from;
+                if (recvfrom(s, reinterpret_cast<char*>(req), sizeof req, 0, reinterpret_cast<sockaddr*>(&from), &fl) < 48) continue;
+                const auto now = utc::system_ns() + 100'000'000;   // 100 ms ahead
+                rep[0] = refuse ? 0xe4 : 0x24;
+                rep[1] = refuse ? 0 : 2;
+                if (refuse) std::memcpy(rep + 12, "RATE", 4);
+                std::memcpy(rep + 24, req + 40, 8);
+                put64(rep + 32, ntp_of(now));
+                put64(rep + 40, ntp_of(now));
+                if (asked++ == 0 && first_late_ms) std::this_thread::sleep_for(std::chrono::milliseconds(first_late_ms));
+                sendto(s, reinterpret_cast<const char*>(rep), sizeof rep, 0, reinterpret_cast<sockaddr*>(&from), fl);
+            }
+        });
+    }
+    ~BusyServer() {
+        stop = true;
+        th.join();
+        close_sock(s);
+    }
+    std::string addr() const { return "127.0.0.1:" + std::to_string(port); }
+};
+
 void test_query() {
     std::printf("SNTP query\n");
     {
@@ -111,7 +163,173 @@ void test_query() {
         const auto r = utc::query(srv.addr(), 0.5);
         expect(!r.ok, "an unsynchronised server is refused (" + r.error + ")");
     }
-    expect(!utc::query("no-such-host.invalid", 0.3).ok, "an unknown host fails");
+    const auto nowhere = utc::query("no-such-host.invalid", 0.3);
+    expect(!nowhere.ok && !nowhere.sent, "an unknown host fails, and nothing was sent");
+    BusyServer busy(true, 0);
+    const auto r = utc::query(busy.addr(), 1.0);
+    expect(!r.ok && r.sent && r.refused, "RATE is a refusal (" + r.error + ")");
+}
+
+// ntpd's rule for each client (ntp 4.2.8p15, ntp_monitor.c, its defaults).
+struct Ntpd {
+    bool says_so = true;   // "restrict kod": RATE now and then; else it only stays silent
+    double last = -1e9;
+    int level = 0;
+    utc::Schedule::Reply ask(double t) {
+        using R = utc::Schedule::Reply;
+        const int interval = static_cast<int>(std::min(1e6, t - last + 0.5));
+        last = t;
+        level = std::max(0, level - interval);
+        if (interval + 1 >= 2 && level + 8 < 64) {
+            level += 6;
+            return R::Good;
+        }
+        if (level >= 64) return R::Silent;
+        level = 72;
+        return says_so ? R::Refused : R::Silent;
+    }
+};
+
+// Whom VALID asks in `until` seconds, and how it went.
+struct Ask {
+    double t;
+    utc::Schedule::Which who;
+    utc::Schedule::Reply reply;
+};
+using Server = std::function<utc::Schedule::Reply(double)>;
+std::vector<Ask> ask_all(utc::Schedule& s, const Server& primary, const Server& fallback, double from, double until,
+                         const std::function<bool(double)>& good_time = [](double) { return false; }) {
+    std::vector<Ask> all;
+    bool any = false;
+    for (double t = from; (t = std::max(t, s.next_s())) < until;) {
+        const auto who = s.next();
+        const auto r = (who == utc::Schedule::Primary ? primary : fallback)(t);
+        t += r == utc::Schedule::Reply::Silent ? 1.0 : 0.001;   // the time-out
+        s.replied(who, r, !any || (r == utc::Schedule::Reply::Refused && !good_time(t)), t);
+        any |= r == utc::Schedule::Reply::Good;
+        all.push_back({t, who, r});
+    }
+    return all;
+}
+
+void test_schedule() {
+    std::printf("Schedule\n");
+    using S = utc::Schedule;
+    using R = S::Reply;
+    const auto count = [](const std::vector<Ask>& all, S::Which w, R r) {
+        return std::count_if(all.begin(), all.end(), [&](const Ask& a) { return a.who == w && a.reply == r; });
+    };
+    const auto first = [](const std::vector<Ask>& all, S::Which w, R r, double after = -1) {
+        for (const auto& a : all)
+            if (a.who == w && a.reply == r && a.t > after) return a.t;
+        return 1e9;
+    };
+    const auto closest = [](const std::vector<Ask>& all, S::Which w) {
+        double last = -1e9, least = 1e9;
+        for (const auto& a : all)
+            if (a.who == w) least = std::min(least, a.t - last), last = a.t;
+        return least;
+    };
+    {   // the same rule, asked every 6 s as before this was there: it never lets go
+        Ntpd n;
+        n.ask(-0.15);
+        int good = 0;
+        for (double t = 0; t < 600; t += 6) good += n.ask(t) == R::Good;
+        expect(good == 0, "ntpd goes on refusing a client that retries every 6 s");
+    }
+    for (const bool says_so : {true, false}) {   // VALID asked just before its restart
+        Ntpd a{says_so}, b;
+        a.ask(-0.15);
+        S s(64);
+        s.set_servers("a", "b", 0);
+        const auto all = ask_all(s, [&](double t) { return a.ask(t); }, [&](double t) { return b.ask(t); }, 0, 7200);
+        const std::string how = says_so ? "a server that says RATE: " : "one that only stays silent: ";
+        const double back = first(all, S::Primary, R::Good);
+        expect(all[1].who == S::Fallback && all[1].t < 1.1 && all[2].t > 4, how + "the fallback at once");
+        expect(first(all, S::Fallback, R::Good, all[1].t) < 7.5, "  and again after 5 s, whatever the primary does");
+        expect(back < (says_so ? 65 : 80) && count(all, S::Primary, R::Good) > 100, "  back on the primary after " + std::to_string(back) + " s");
+        if (says_so) expect(count(all, S::Primary, R::Refused) == 1 && count(all, S::Primary, R::Silent) == 0, "  which was asked once meanwhile");
+        else expect(first(all, S::Primary, R::Silent, back) == 1e9, "  which answers every time from there on");
+        expect(count(all, S::Fallback, R::Refused) + count(all, S::Fallback, R::Silent) == 0 && closest(all, S::Fallback) >= 5, "  the fallback has no reason to refuse");
+        expect(!s.on_fallback(), "  and stands by in the end");
+    }
+    const Server good = [](double) { return R::Good; }, silent = [](double) { return R::Silent; }, refuses = [](double) { return R::Refused; },
+                 unsent = [](double) { return R::NotSent; };
+    {   // one that always refuses is asked less and less
+        S s(64);
+        s.set_servers("a", "b", 0);
+        const auto all = ask_all(s, refuses, good, 0, 7200);
+        std::vector<double> gaps;
+        double last = -1;
+        for (const auto& a : all)
+            if (a.who == S::Primary) {
+                if (last >= 0) gaps.push_back(std::round(a.t - last));
+                last = a.t;
+            }
+        expect(gaps == std::vector<double>({64, 128, 256, 512, 1024, 1024, 1024, 1024, 1024, 1024}), "one that always refuses: after 64, 128 ... 1024 s");
+        expect(closest(all, S::Primary) >= 64, "  never sooner");
+        // Saving the same servers again does not ask it sooner.
+        s.set_servers("a", "", 7200);
+        expect(s.next_s() > 7200, "  nor when the servers are saved again");
+        s.set_servers("a", "b", 7200);
+        expect(s.next() == S::Fallback && s.next_s() == 7200, "  then the fallback is asked at once");
+        s.set_servers("c", "", 7200);
+        expect(s.next_s() == 7200, "  another server is asked at once");
+    }
+    {   // one that is gone
+        S s(64);
+        s.set_servers("a", "b", 0);
+        const auto all = ask_all(s, silent, good, 0, 3600);
+        expect(count(all, S::Primary, R::Silent) < 65, "one that is gone: asked " + std::to_string(count(all, S::Primary, R::Silent)) + " times in an hour");
+        expect(count(all, S::Fallback, R::Good) > 55, "  and the fallback goes on");
+    }
+    {   // the network comes late: soon after it, the time is there
+        S s(64);
+        s.set_servers("a", "b", 0);
+        const auto until_up = [&](double t) { return t < 300 ? unsent(t) : good(t); };
+        expect(first(ask_all(s, until_up, until_up, 0, 400), S::Primary, R::Good) < 306, "no network for 5 minutes: the time 5 s after it");
+    }
+    {   // in the middle of a run, with a good time in use
+        S s(64);
+        s.set_servers("a", "b", 0);
+        const Server once = [](double t) { return t > 1000 && t < 1064 ? R::Refused : R::Good; };
+        const auto all = ask_all(s, once, good, 0, 3600, [](double) { return true; });
+        expect(count(all, S::Primary, R::Refused) == 1 && count(all, S::Fallback, R::Good) == 0, "one refusal while the time is good: nothing moves");
+        S p(64);
+        p.set_servers("a", "b", 0);
+        const auto poor = ask_all(p, once, good, 0, 3600);
+        expect(count(poor, S::Fallback, R::Good) > 0 && !p.on_fallback(), "  while it is not: the fallback, until the primary is back");
+    }
+    {   // one lost reply is no reason to move, three are
+        S s(64);
+        s.set_servers("a", "b", 0);
+        const auto lost = ask_all(s, [](double t) { return t > 1000 && t < 1064 ? R::Silent : R::Good; }, good, 0, 2000);
+        expect(count(lost, S::Primary, R::Silent) == 1 && count(lost, S::Fallback, R::Good) == 0, "one lost reply: nothing moves");
+        const auto gone = ask_all(s, silent, good, 2000, 4000);
+        expect(first(gone, S::Fallback, R::Good) - gone[0].t < 135, "three: the fallback");
+    }
+}
+
+// VALID restarts: the primary refuses, and the fallback's first reply takes 46 ms.
+void test_slow_first_reply() {
+    std::printf("A refusal, then a slow reply\n");
+    BusyServer primary(true, 0), fallback(false, 46);
+    utc::ClockConfig cc;
+    cc.ntp_server = primary.addr();
+    cc.fallback_server = fallback.addr();
+    utc::Clock c(cc);
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto s_since = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); };
+    while (!c.status().synced && s_since() < 3) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const auto poor = c.status();
+    expect(poor.synced && poor.on_fallback && std::abs(poor.offset_ms - 100) > 20 && utc::score(utc::quality(poor)) <= 1,
+           "the first reply is off by " + std::to_string(poor.offset_ms - 100) + " ms, and scored so");
+    while (c.status().delay_ms > 10 && s_since() < 15) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    const auto st = c.status();
+    const double took = s_since();
+    expect(std::abs(st.offset_ms - 100) < st.delay_ms / 2 + 0.5 && took < 8,
+           "after " + std::to_string(took) + " s it is off by " + std::to_string(st.offset_ms - 100) + " ms");
+    expect(primary.asked == 1 && st.on_fallback && st.error.empty(), "the primary was asked once");
 }
 
 void test_clock() {
@@ -375,6 +593,8 @@ int main() {
     WSAStartup(MAKEWORD(2, 2), &wsa);
 #endif
     test_query();
+    test_schedule();
+    test_slow_first_reply();
     test_clock();
     test_corrected_os_clock();
     test_clock_choice();

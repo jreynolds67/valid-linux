@@ -171,7 +171,7 @@ The rest, with their defaults:
 | `log.stdout`, `log.file` | true, none | Where the log goes. |
 | `log.retention_days`, `log.max_file_mb` | 30, 256 | When old logs are deleted (0: never) and when a file is closed early. See INSTALL. |
 | `clock.ntp_server`, `clock.fallback_server` | `time.nist.gov`, `time.google.com` | Time servers for Latency and the QR code; `""` turns one off. Servers saved on the page win. |
-| `clock.interval_s`, `clock.max_delay_ms` | 64, 250 | How often they are asked, and the slowest answer that is used. |
+| `clock.interval_s`, `clock.max_delay_ms` | 64, 250 | How often they are asked (every 5 s at first), and the slowest answer that is used. A server that says it is asked too often is left alone for 64 s or more, and the fallback stands in. |
 | `network.ptp.device` | none | The network card whose PTP clock UTC is taken from, ahead of the time servers. So far only `"sim"`, a simulated one. |
 | `network.ptp.poll_s`, `window_s`, `lock_ns`, `silent_s`, `steady_s`, `hold_ppm` | 0.25, 30, 1000, 5, 2, 1 | Limits for trusting the card's clock (`cpp/include/valid/ptp.hpp`). Provisional: not tried on a card yet. |
 | `network.stamp_check.limit_us` | 0 | A move of the packets' timestamps by more than this is said in the log. 0: learned from how steady they are at first. |
