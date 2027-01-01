@@ -68,6 +68,12 @@ pip install numpy scipy
 python python_deprecated/tests/export_vectors.py     # -> build/vectors
 ```
 
+With the reference clip in `media/`, the export needs ffmpeg 6.1.1, Ubuntu
+24.04's own package, and refuses any other version: from version 8 on, ffmpeg
+alters the picture and moves the Python reference (docs/FINDINGS.md, 6.25).
+Only this export is bound to a version. `valid` reads the clip the same with
+6.1.1 and 9.0.2.
+
 Then:
 
 ```sh

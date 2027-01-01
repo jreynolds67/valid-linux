@@ -106,7 +106,8 @@ cmake --build build/cpp -j
 ctest --test-dir build/cpp --output-on-failure
 ```
 
-The tests need `ffmpeg` and `curl` on PATH. The full run takes about 10 minutes on a laptop, mostly the loopback, generator round trip and
+With the reference clip in `media/`, the vector export needs ffmpeg 6.1.1 (Ubuntu
+24.04's) and refuses another version. The tests need `ffmpeg` and `curl` on PATH. The full run takes about 10 minutes on a laptop, mostly the loopback, generator round trip and
 vector tests. Media tests skip without `media/`; CI runs the rest on Linux,
 shared out over several machines (`.github/workflows/ctest.yml`).
 
