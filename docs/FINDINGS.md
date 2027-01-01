@@ -732,6 +732,10 @@ the two labels appear once, during the clock search. In 106 pictures saved
 later the title did not change at all. Without a saved text nothing changes, so
 a test without one does not show the fault.
 
+Since 2027-01-01 the output starts with the saved text already in its picture
+(`genbridge::start_with_saved_text`), so nothing changes after the start. Text
+that cannot be drawn is left out, and the page says why, as before.
+
 **Other picture faults** were tried without the card (20 kinds: fields skipped,
 repeated or swapped, pictures shifted, black or grey). One black or half black
 picture still moves the circle by up to 6 px, which the hand band then takes up.

@@ -1,9 +1,13 @@
 // The booting screen's progress (boot.hpp): it only goes forward, and only
-// with what the reader has found.
+// with what the reader has found. And the generator starts with its saved text.
 #include "valid/boot.hpp"
+#include "valid/gen/loopback.hpp"
+#include "valid/genbridge.hpp"
 #include "valid/json.hpp"
 
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -77,6 +81,30 @@ int main() {
         r.channels = 16, r.tones = 2, r.read = 6, r.locked = 2, r.cycles = 3, r.cycles_needed = 3;
         boot::follow(p, r);
         expect(p.fraction() == 1, "a bar with silent channels still fills");
+    }
+    {   // a change of the picture soon after the start was read as a flash (FINDINGS 6.18)
+        const auto file = (std::filesystem::temp_directory_path() / "valid-test-boot-text.json").string();
+        const auto save = [&](const std::string& text) { std::ofstream(file) << text; };
+        genpanel::Options panel;
+        panel.text_file = file;
+        gen::GeneratorConfig cfg;
+        cfg.format = gen::find_format("720p59.94");
+        cfg.default_idents = true;
+        save("not json");
+        genbridge::start_with_saved_text(cfg, panel);
+        expect(cfg.default_idents, "text that cannot be read leaves the config alone");
+        save(R"({"font":"","lines":[]})");
+        genbridge::start_with_saved_text(cfg, panel);
+        expect(!cfg.default_idents && cfg.text.empty(), "the saved text is in the picture from the start");
+        gen::LoopbackSource live(cfg, {});
+        const auto h = genbridge::hooks(cfg, &live, "");
+        h.live_text(idents::Text{}, "");   // as the panel does
+        expect(!live.change_pending(), "so the panel has nothing to change");
+        idents::Text other;
+        other.timecode.show = true;
+        h.live_text(other, "");
+        expect(live.change_pending(), "another text still is a change");
+        std::filesystem::remove(file);
     }
     std::printf("%d failures\n", failures);
     return failures ? 1 : 0;

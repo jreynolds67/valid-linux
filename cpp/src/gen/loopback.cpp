@@ -348,9 +348,11 @@ void LoopbackSource::set_text(const std::string& font_path, const std::vector<Te
         std::lock_guard<std::mutex> lk(m_);
         c = requested_;
     }
+    const auto was = c;
     c.font_path = font_path;
     c.text = lines;
     c.default_idents = default_idents;
+    if (c.font_path == was.font_path && c.text == was.text && c.default_idents == was.default_idents) return;   // nothing to change
     request(c);
 }
 

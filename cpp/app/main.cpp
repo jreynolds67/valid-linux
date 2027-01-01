@@ -128,6 +128,8 @@ int cmd_run(int argc, char** argv) {
         }
         std::fprintf(stderr, "valid run: web UI at %s\n", web->url().c_str());
     }
+    if (web && cfg.panel_enabled)
+        genbridge::start_with_saved_text(cfg.output_enabled ? cfg.output_generator : cfg.inputs.front().generator, cfg.panel);
     // The booting screen's steps: those this config has, and the built-in
     // generator's self-calibration, which the service moves on.
     boot::Progress boot;
