@@ -310,9 +310,13 @@ utc::Quality source_quality(const Source& s) {
     return q;
 }
 
-utc::Quality source_quality(const Source& s, const utc::Quality& ours) {
+bool is_ours(const Source& s) {
     static const std::string own = qr::hex(gen::qr_host_device_id(), ":");
-    return s.id == own ? ours : source_quality(s);
+    return s.id == own;
+}
+
+utc::Quality source_quality(const Source& s, const utc::Quality& ours) {
+    return is_ours(s) ? ours : source_quality(s);
 }
 
 int clock_score(const Source& s, const utc::Quality& ours) {

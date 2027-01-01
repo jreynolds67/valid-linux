@@ -987,6 +987,25 @@ where it should, not that its first place was right.
 
 Tests: `test_clock_place`, and `timecode` in `test_text_near_clock`.
 
+## 6.29 Latency can be wrong at 5/5 (2027-01-01)
+
+The score is the clocks' own word: PTP that is locked gives 5/5, also when the
+grandmaster's time is wrong. On simulated clocks Latency then read 3 ms or 1 s
+off at 5/5, and the time server's disagreement was only logged beyond 0.5 s.
+
+**From reading the card driver** (DPDK 26.07, `ice_rxtx.c`), not seen on a card:
+it makes 64 bits of a packet's 32 bit arrival time by adding 2^32 ns whenever one
+is smaller than the last. MTL sets the card's clock back at each PTP measurement
+if it runs fast. A step back longer than the gap between two packets then puts all
+stamps of that queue 4.29 s ahead, until nothing came for 4 ms. VALID replaces such
+a stamp by the moment the picture's last packet was handed over, so Latency reads
+about 16 ms too long at 1080p59.94. The driver's lines on a simulated clock did so.
+Jack decided to leave driver and fallback alone until the card shows it. The sign
+of it there is `network.stamps_replaced` in the status.
+
+**What is done:** the score is unchanged, and an alert says such faults beside it
+(`valid/latency_alert.hpp`).
+
 ## 7. Not yet verified
 
 - **Native 1080p59.94 render (§3.5).** The deployment format. The decoder

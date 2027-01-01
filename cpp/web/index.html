@@ -659,6 +659,7 @@
 <div id="b-stale" class="banner bad"></div>
 <div id="b-output" class="banner bad"></div>
 <div id="b-raster" class="banner bad"></div>
+<div id="b-latency" class="banner bad"></div>
 <div id="b-refused" class="banner bad"></div>
 <div id="b-override" class="banner bad">Profile mismatch OVERRIDDEN by configuration — readings are not trustworthy.</div>
     </div>
@@ -1241,6 +1242,16 @@ function draw(s) {
   $("b-raster").textContent = odd.map(v => `Input ${v.input} receives ${v.picture_format}, but it is set to ${v.format}. ` +
     "Route the source to this input again.").join(" ");
   $("b-raster").classList.toggle("show", odd.length > 0);
+  // What speaks against Latency; inputs with the same reason share a line. The score stays as it is.
+  const why = new Map();
+  for (const v of ((s.video_timing || {}).inputs) || [])
+    if (v.latency_alert) why.set(v.latency_alert, [...(why.get(v.latency_alert) || []), v.input]);
+  $("b-latency").replaceChildren(...[...why].map(([text, on]) => {
+    const line = document.createElement("div");
+    line.textContent = `Input${on.length > 1 ? "s" : ""} ${on.join(" and ")}: Latency unreliable. ${text}`;
+    return line;
+  }));
+  $("b-latency").classList.toggle("show", why.size > 0);
   const st = stopped ? "STOPPED" : s.state || "–";
   const pill = $("state");
   pill.textContent = st.replace(/_/g, " ");
@@ -1518,6 +1529,7 @@ function videoTiming(s) {
     const lm = /^(\S+)(?: (.*))?$/.exec(lt || "");
     const lines = [];
     if (v) {
+      if (v.latency_alert) lines.push(`Unreliable: ${v.latency_alert}`);
       if (v.clocks_disagree) lines.push(`The two clocks disagree: the picture seems to arrive ${(-v.latency_ms).toFixed(1)} ms before it was sent`);
       else if (v.latency_ms <= -0.5) lines.push(`Shown as 0: the picture seems to arrive ${(-v.latency_ms).toFixed(2)} ms before it was sent, a small timing error`);
       lines.push(v.latency_ms != null ? `${Math.max(0, v.latency_ms).toFixed(2)} ms over the last ${v.n} cycles` : v.picture_format ? "No reading: the picture is not in this input's format" : "No reading: needs a QR code with a usable time");
@@ -1526,7 +1538,7 @@ function videoTiming(s) {
       const ours = ntp.from === "ptp" ? "PTP" : ntp.from === "ptp_held" ? "PTP lost, going on from it" : ntp.synced ? "NTP " + ntp.ntp_server : "NTP not synced";
       lines.push(`Our clock: ${ours}, ${v.our_score}/5`);
     }
-    withUnit(tipOn(cell(tr, "", "vt-time" + (ldim ? " dim" : v && v.clocks_disagree ? " warn" : "")), "vt_latency", v ? lines.join("\n") : "No input"),
+    withUnit(tipOn(cell(tr, "", "vt-time" + (ldim ? " dim" : v && (v.clocks_disagree || v.latency_alert) ? " warn" : "")), "vt_latency", v ? lines.join("\n") : "No input"),
              lm ? lm[1] : "", lm ? lm[2] : "");
     body.append(tr);
   }
@@ -3604,7 +3616,8 @@ const TIPS = {
   vt_content: ["Content", `How much later this input's picture is than the reference input's when both show the same source. It reads 0.0 ms when both paths have the same delay, and can measure up to ±2 s. The reference always reads 0.0.
     Each extra frame sync, scaler or switcher in one path usually adds a frame or more, which is 16.7 ms at 59.94.`],
   vt_latency: ["Latency", `How long the picture took to get here from the generator, using the time in its QR code. Looped straight back it is near 0. Each video device in between adds to it, often by a frame.
-    The (n/5) is how far to trust it, set by the worse of the two clocks: 5 is PTP, 4 a good local NTP server and 2 typical internet NTP. The analyzer uses PTP when its network card is locked to it, and NTP otherwise. Latency never shows less than 0. If the clocks disagree so far that the picture seems to arrive more than 2 ms before it was sent, it shows 0 in amber with (0/5).`],
+    The (n/5) is how far to trust it, set by the worse of the two clocks: 5 is PTP, 4 a good local NTP server and 2 typical internet NTP. The analyzer uses PTP when its network card is locked to it, and NTP otherwise. Latency never shows less than 0. If the clocks disagree so far that the picture seems to arrive more than 2 ms before it was sent, it shows 0 in amber with (0/5).
+    Amber with a red banner means the analyzer has found a fault that makes Latency wrong, such as PTP and the time server disagreeing. The banner says which. The score doesn’t count such faults, so it can still be 5/5.`],
   // Status & Controls
   sc: ["Status & Controls", `What the analyzer is receiving and how it is timed, with the controls for listening, Settings and full screen below. A yellow UNCAL or red OFFSETS ACTIVE badge here means the readings need care.`],
   input: ["Input", `The format being received and where it comes from: the network, a file or the built-in generator. The format follows the source's output, and the source is chosen in the analyzer's config file.`],

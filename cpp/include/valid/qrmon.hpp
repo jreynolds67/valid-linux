@@ -85,6 +85,9 @@ utc::Quality source_quality(const Source& s);
 // status byte can carry (a power of two).
 utc::Quality source_quality(const Source& s, const utc::Quality& ours);
 
+// Whether it is our own generator, which takes its time from our clock.
+bool is_ours(const Source& s);
+
 // The "(n/5)" beside a latency (MatchBox manual 6.2.1): the lower of the
 // source's clock score and ours.
 int clock_score(const Source& s, const utc::Quality& ours);

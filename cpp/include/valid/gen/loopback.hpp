@@ -25,6 +25,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -39,6 +40,8 @@ struct LoopbackOptions {
     // (sent as the code's clock status).
     std::function<std::int64_t()> utc_now;
     std::function<utc::Quality()> utc_quality;
+    // For tests: the beacon of another machine, with a clock of its own.
+    std::optional<std::array<std::uint8_t, 6>> qr_device_id;
     // Called while the first pictures are drawn, by one thread at a time: how
     // many of how many are done. For display only.
     std::function<void(int, int)> drawn;

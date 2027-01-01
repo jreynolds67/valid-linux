@@ -71,6 +71,7 @@ add_library(valid_core
   src/png.cpp
   src/meter.cpp
   src/raster_check.cpp
+  src/latency_alert.cpp
   src/blits.cpp
   src/glass.cpp
   src/auto_reader.cpp
@@ -368,6 +369,12 @@ add_executable(test_stamp_check tests/test_stamp_check.cpp)
 target_link_libraries(test_stamp_check PRIVATE valid_net)
 add_test(NAME stamp_check COMMAND test_stamp_check)
 set_tests_properties(stamp_check PROPERTIES RUN_SERIAL TRUE)   # partly against the clock
+
+add_executable(test_latency_alert tests/test_latency_alert.cpp)
+target_link_libraries(test_latency_alert PRIVATE valid_core)
+add_test(NAME latency_alert COMMAND test_latency_alert)
+add_test(NAME latency_alert_service COMMAND test_latency_alert "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles")
+set_tests_properties(latency_alert latency_alert_service PROPERTIES RUN_SERIAL TRUE)   # partly against the clock
 
 add_executable(test_net_service tests/test_net_service.cpp)
 target_link_libraries(test_net_service PRIVATE valid_core)
