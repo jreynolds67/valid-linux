@@ -23,6 +23,7 @@ struct TextLine {
     // The time of day in place of `text` (timecode_burn.hpp), on a black box or
     // only outlined. The first such line counts; only the output engines draw it.
     bool timecode = false, background = false;
+    bool operator==(const TextLine&) const = default;
 };
 
 // Parse "x,y,size,#RRGGBB,TEXT". The text is everything after the fourth

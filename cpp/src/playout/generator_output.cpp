@@ -74,7 +74,8 @@ static bool same_patches(const GeneratorOutput::Program& prev, const GeneratorOu
 }
 
 std::shared_ptr<GeneratorOutput::Program> GeneratorOutput::build(const gen::GeneratorConfig& cfg,
-                                                                 const std::shared_ptr<const Program>& prev) {
+                                                                 const std::shared_ptr<const Program>& prev,
+                                                                 const std::function<void(int, int)>& drawn) {
     auto p = std::make_shared<Program>(cfg);
     const gen::Generator& g = p->gen;
     const int W = g.format().width, H = g.format().height, F = g.frames_per_sequence();
@@ -95,11 +96,12 @@ std::shared_ptr<GeneratorOutput::Program> GeneratorOutput::build(const gen::Gene
     // from the analysis or from the output itself.
     const unsigned n_threads = std::clamp(std::thread::hardware_concurrency(), 1u, prev ? gen::kLiveBuildThreads : 8u);
     std::vector<std::thread> pool;
-    std::atomic<int> next{0};
+    std::atomic<int> next{0}, done{0};
     for (unsigned t = 0; t < n_threads; ++t)
-        pool.emplace_back([&] {
+        pool.emplace_back([&, t] {
             if (prev) this_thread_can_wait();
-            for (int ph; (ph = next.fetch_add(1)) < F;) {
+            for (int ph; (ph = next.fetch_add(1)) < F; done.fetch_add(1)) {
+                if (drawn && t == 0) drawn(done.load(), F);   // one thread speaks for all
                 const gen::Frame f = g.video_frame(cfg.lead_in_frames + ph);
                 auto& patch = (*phases)[std::size_t(ph)];
                 const auto box = g.moving_box(cfg.lead_in_frames + ph);
@@ -134,7 +136,7 @@ GeneratorOutput::GeneratorOutput(const gen::GeneratorConfig& cfg, PlayoutOptions
     mode_ = find_mode(cfg.format.name);
     if (!opt_.open) throw std::invalid_argument("no output to play on");
     if (cfg.audio.sample_rate != 48000) throw std::invalid_argument("playout is 48 kHz only");
-    active_ = build(cfg);
+    active_ = build(cfg, nullptr, opt_.drawn);
     last_built_ = active_;
     on_air_warnings_ = active_->gen.warnings();
     frame_ = active_->base;
@@ -621,9 +623,11 @@ void GeneratorOutput::set_text(const std::string& font_path, const std::vector<g
         std::lock_guard<std::mutex> lk(m_);
         c = requested_;
     }
+    const auto was = c;
     c.font_path = font_path;
     c.text = lines;
     c.default_idents = default_idents;
+    if (c.font_path == was.font_path && c.text == was.text && c.default_idents == was.default_idents) return;   // nothing to change
     request(c);
 }
 

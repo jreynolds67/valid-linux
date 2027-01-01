@@ -15,6 +15,7 @@
 
 #include "valid/ingest.hpp"
 #include "valid/json.hpp"
+#include "valid/boot.hpp"
 #include "valid/log_writer.hpp"
 #include "valid/profile.hpp"
 #include "valid/raster_check.hpp"
@@ -527,7 +528,8 @@ Config load_config(const std::string& path) {
     return c;
 }
 
-std::unique_ptr<source::Source> open_source(const InputConfig& in, const std::atomic<bool>* stop) {
+std::unique_ptr<source::Source> open_source(const InputConfig& in, const std::atomic<bool>* stop,
+                                            const std::function<void(int, int)>& drawn) {
     if (in.type == "file") {
         source::FileOptions o;
         o.path = in.path;
@@ -551,6 +553,7 @@ std::unique_ptr<source::Source> open_source(const InputConfig& in, const std::at
     }
     if (in.type == "generator" || in.type == "st2110") {
         gen::LoopbackOptions o;
+        o.drawn = drawn;
         o.realtime = in.realtime;
         o.max_frames = in.generator_max_frames;
         o.stop = stop;
@@ -574,10 +577,11 @@ std::unique_ptr<source::Source> open_source(const Config& cfg, const std::atomic
     return open_source(cfg.inputs.front(), stop);
 }
 
-std::unique_ptr<playout::GeneratorOutput> open_output(const Config& cfg) {
+std::unique_ptr<playout::GeneratorOutput> open_output(const Config& cfg, const std::function<void(int, int)>& drawn) {
     timecode::set_process_jam(cfg.timecode_jam_min);
     if (!cfg.output_enabled) return nullptr;
     playout::PlayoutOptions o;
+    o.drawn = drawn;
     o.preroll_frames = cfg.output_preroll_frames;
     o.utc_now = [] { return utc::process_clock().now_ns(); };
     o.utc_quality = [] { return utc::quality(utc::process_clock().status()); };
@@ -945,7 +949,7 @@ Summary run(const Config& cfg, source::Source& src, const std::vector<std::ostre
 }
 
 Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const std::vector<std::ostream*>& out,
-            const std::atomic<bool>& stop, web::Server* web, const playout::GeneratorOutput* output) {
+            const std::atomic<bool>& stop, web::Server* web, const playout::GeneratorOutput* output, boot::Progress* boot) {
     Summary sum;
     if (srcs.empty()) throw std::invalid_argument("service::run: no input");
     const bool multi = srcs.size() > 1;
@@ -1645,6 +1649,32 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         }
         if (const auto log_error = log.error(); log_error.empty()) o.add_null("log_error");
         else o.add("log_error", log_error);
+        // The booting screen stays until there is a picture to show; an input
+        // with none (stalled) shows the page, which says so.
+        const bool waiting = with_events && boot && l.frames == 0 && !l.stalled && !l.ended;
+        if (waiting) {
+            boot->say(multi ? "Waiting for input " + std::to_string(l.index + 1) + "'s picture" : "Waiting for the picture");
+            o.add("booting", "Waiting for the picture");
+            if (!l.self_cal) o.add_raw("boot", boot->json());
+        }
+        if (with_events && boot && l.self_cal) {   // from what this status shows anyway
+            boot::Reader r;
+            r.picture = l.frames > 0;
+            r.clock = s.geometry.has_value();
+            r.hand = s.state == live::State::Running;
+            r.channels = static_cast<int>(s.channels.size());
+            for (const auto& c : s.channels) {
+                const bool locked = c.status == analysis::Status::Locked;
+                r.tones += c.f0_hz.has_value();
+                r.locked += locked;
+                r.read += locked ? boot::kToLock : static_cast<double>(std::min<long long>(c.n_total, boot::kToLock));
+                r.least_read = &c == &s.channels.front() ? c.n_total : std::min(r.least_read, c.n_total);
+            }
+            r.cycles = static_cast<int>(l.self_cal_cycles.size());
+            r.cycles_needed = kSelfCalCycles;
+            boot::follow(*boot, r);
+            o.add_raw("boot", boot->json());
+        }
         if (with_events) {
             std::string ev = "[";
             for (const auto& [et, text] : recent) {

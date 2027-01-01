@@ -39,6 +39,9 @@ struct LoopbackOptions {
     // (sent as the code's clock status).
     std::function<std::int64_t()> utc_now;
     std::function<utc::Quality()> utc_quality;
+    // Called while the first pictures are drawn, by one thread at a time: how
+    // many of how many are done. For display only.
+    std::function<void(int, int)> drawn;
 };
 
 class LoopbackSource final : public source::Source, public LiveGenerator {
@@ -101,7 +104,8 @@ public:
 private:
     // prev: the last build, whose pre-rendered clock frames are reused when
     // they still fit (see same_patches in loopback.cpp).
-    static std::shared_ptr<Engine> build(const GeneratorConfig& cfg, const std::shared_ptr<const Engine>& prev = nullptr);
+    static std::shared_ptr<Engine> build(const GeneratorConfig& cfg, const std::shared_ptr<const Engine>& prev = nullptr,
+                                         const std::function<void(int, int)>& drawn = {});
     void request(const GeneratorConfig& cfg);
     void worker();
     bool stopped() const { return (opt_.stop && opt_.stop->load()) || interrupted(); }

@@ -33,4 +33,10 @@ idents::Text text_of(const gen::GeneratorConfig& cfg, const std::string& fonts_d
 // `live` must outlive the panel.
 genpanel::Hooks hooks(const gen::GeneratorConfig& base, gen::LiveGenerator* live, const std::string& fonts_dir);
 
+// The text the panel will find saved, put into the config before the generator
+// starts: the picture is then right from its first frame, where the panel would
+// change it some seconds into the reading. Nothing saved, or text that cannot
+// be drawn: `cfg` stays as it is (the panel says why).
+void start_with_saved_text(gen::GeneratorConfig& cfg, const genpanel::Options& panel);
+
 }  // namespace valid::genbridge

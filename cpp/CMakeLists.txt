@@ -55,6 +55,7 @@ add_library(valid_core
   src/source.cpp
   src/calibration.cpp
   src/service.cpp
+  src/boot.cpp
   src/network.cpp
   src/net/settings.cpp
   src/logfile.cpp
@@ -401,6 +402,10 @@ add_test(NAME web COMMAND test_web)
 # Timing checks (preview rate, publish latency): a CPU-starved reader thread
 # misses frames the server rightly skips, so never share the CPU with other tests.
 set_tests_properties(web PROPERTIES RUN_SERIAL TRUE)
+
+add_executable(test_boot tests/test_boot.cpp)
+target_link_libraries(test_boot PRIVATE valid_core)
+add_test(NAME boot COMMAND test_boot)
 
 add_executable(test_single_instance tests/test_single_instance.cpp)
 target_link_libraries(test_single_instance PRIVATE valid_core)
