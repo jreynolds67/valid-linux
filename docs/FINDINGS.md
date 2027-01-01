@@ -848,6 +848,34 @@ with 6.1.1; "no flash" means the clock's interior was held still:
   or another drawing of the clock (the generator: 0.015 deg, 0.16 ms) is read
   that much off.
 
+## 6.26 The clock was 23 ms off after a quick restart (2027-01-01)
+
+**What was seen.** VALID was restarted by its installer. The main time server did
+not answer, the fallback did, and for about 12 s VALID's time was 23 ms off. That
+touches Latency and the times shown and sent, not lip sync.
+
+**Cause.** Two things together. The server limits how often one machine may ask,
+and the two starts asked it twice within 0.3 s. It answers that with `RATE`, which
+VALID took for "not synchronised" and tried again every 6 s. By ntpd's rule
+(4.2.8p15, `ntp_monitor.c`) it goes on refusing at that pace: it wants 17 s of
+silence first. That this server runs ntpd is an assumption; its answers fit. The
+fallback's first reply then took 46 ms, so it could be wrong by 23 ms, and the
+fallback was asked again only after the main server had missed three times. Why
+that one reply was slow is not known.
+
+**Fix.** `utc::Schedule` decides when each server is asked. One that says `RATE`
+is left alone for 64 s, longer each time it says so again. One that stays silent
+is asked less and less often, since it may be limiting too. The fallback is asked
+every 5 s from its first reply on, whatever the main server does. Not sooner:
+NIST refuses clients that ask more often than every 4 s. One refusal while the
+time in use is good to 1 ms moves nothing, as with one lost reply.
+
+**Checked** in `test_utc`: ntpd's rule replayed over two hours, and a refusal
+followed by a 46 ms reply, which is put right after 5 s. Against a real ntpd
+4.2.8p15 that had just been asked, the version before this got no time from it in
+the 76 s watched; this one was back on it after 64 s. Not yet tried against the server it was
+seen with.
+
 ## 7. Not yet verified
 
 - **Native 1080p59.94 render (§3.5).** The deployment format. The decoder
