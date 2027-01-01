@@ -669,6 +669,7 @@ struct Lane : Reading {
     std::unique_ptr<live::AutoReader> an;
     std::string other_raster;         // the picture is in this format, not in fmt; empty: it fits
     utc::Timeline input_utc;          // stream time on this machine's clock, see utc_of()
+    std::int64_t arrivals_from_ns = 0;   // pictures that arrived before this do not count for it
     std::unique_ptr<qrmon::Monitor> qr = std::make_unique<qrmon::Monitor>();
     double qr_from_s = -1e18;         // cycles from before this are another source's
     // The signal is gone, and what comes back can be another source: its
@@ -1425,7 +1426,12 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
             std::snprintf(b, sizeof b, "the network card's clock jumped (%lld times so far)", p.steps);
             event(t, b);
             card_steps = p.steps;
-            for (auto& lp : lanes) lp->input_utc.reset();   // arrivals stamped around then are off
+            // Arrivals stamped around then are off. Pictures from before it can still
+            // be waiting to be read: one of them would hold as the earliest for 10 s.
+            for (auto& lp : lanes) {
+                lp->input_utc.reset();
+                lp->arrivals_from_ns = utc::system_ns();
+            }
         }
         // Time stamps count TAI; a grandmaster that thinks otherwise of UTC is set up wrong.
         const auto tai = p.facts.tai_minus_utc_s;
@@ -1911,7 +1917,7 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
                     ++sum.frames;
                     ++l.frames;
                     l.qr->push(u.frame, u.t_s);
-                    l.input_utc.observe(u.t_s, clock.paced_ns(owned.arrived_ns));
+                    if (owned.arrived_ns >= l.arrivals_from_ns) l.input_utc.observe(u.t_s, clock.paced_ns(owned.arrived_ns));
                     for (const auto& [et, text] : l.qr->take_events()) lane_event(l, et, text);
                     if (l.use_glass) glass_model_from_qr(l, u.t_s);
                     break;

@@ -1006,6 +1006,12 @@ of it there is `network.stamps_replaced` in the status.
 **What is done:** the score is unchanged, and an alert says such faults beside it
 (`valid/latency_alert.hpp`).
 
+**A step back of the card's clock** made Latency read low by the step for more than
+10 s, in 7 of 9 simulated runs with 5 ms. VALID forgets the arrivals when it
+notices the step, but pictures stamped before that could still be waiting to be
+read, by up to 0.2 s, and the earliest arrival counts for 10 s. Pictures that
+arrived before VALID noticed are now left out. Simulated clocks only.
+
 ## 7. Not yet verified
 
 - **Native 1080p59.94 render (§3.5).** The deployment format. The decoder

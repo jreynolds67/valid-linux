@@ -11,6 +11,7 @@
 #include "valid/net/sim_port.hpp"
 #include "valid/service.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -136,6 +137,7 @@ void in_service(const char* profiles) {
     std::istringstream is(log.str());
     std::vector<std::string> said;
     std::optional<double> latency_wrong;
+    double least = 0;
     int alerts = 0, quiet = 0;
     for (std::string text; std::getline(is, text);) {
         const auto l = json::parse(text);
@@ -147,6 +149,7 @@ void in_service(const char* profiles) {
         if (l.string("type") != "status") continue;
         const auto& row = l.find("video_timing")->find("inputs")->as_array().at(0);
         const auto alert = row.string("latency_alert");
+        least = std::min(least, row.number("latency_ms").value_or(0));
         ++(alert ? alerts : quiet);
         if (alert && has(*alert, "apart")) {
             if (row.number("quality") == 5.0 && row.number("latency_ms")) latency_wrong = row.number("latency_ms");
@@ -154,11 +157,10 @@ void in_service(const char* profiles) {
         }
     }
     std::printf("  %d statuses with the alert, %d without; with PTP 5 ms off Latency read %.2f ms at 5/5\n", alerts, quiet, latency_wrong.value_or(NAN));
-    // When the card's clock steps back, pictures stamped just before VALID notices
-    // can make Latency read low by the step for over 10 s. Known, not in every
-    // run, and the alert is right to say so: it may come between.
-    CHECK(said.size() >= 3 && has(said.front(), "apart") && has(said.back(), "times are wrong"));
-    for (std::size_t i = 1; i + 1 < said.size(); ++i) CHECK(has(said[i], "over") || has(said[i], "before it was sent"));
+    CHECK(said.size() == 3 && has(said[0], "apart") && has(said[1], "over") && has(said[2], "times are wrong"));
+    // Pictures stamped before the card's clock stepped back are not to count after it.
+    std::printf("  least Latency %.2f ms\n", least);
+    CHECK(least > -1);
     CHECK(latency_wrong && std::fabs(*latency_wrong - 5) < 1);
 }
 
