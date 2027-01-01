@@ -131,6 +131,8 @@ the examples. To try it without a card:
   limit on the number of times.
 - It does not wait for the network, the time server, an NMOS registry or a
   card: the page is there at once, and VALID tries the others again itself.
+- On a PC where somebody signs in as `valid`, the service's user is called
+  `valid-service` instead, so that VALID doesn't run with that person's rights.
 - The installer turns off suspend and hibernate, because Ubuntu Desktop can suspend a
   PC that nobody is signed in to. It also keeps Ubuntu's automatic
   updates from restarting VALID when they replace a library; the next start of

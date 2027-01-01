@@ -11,6 +11,10 @@ binary=${1:-$repo/build/cpp/valid}
 config=$repo/config/valid.st2110-loop.example.json
 page=http://127.0.0.1:8080/api/status
 [ ! -e /opt/valid ] || { echo "VALID is installed here: not touching it"; exit 1; }
+# It removes the service's user at the end: never on a PC where that is somebody's account.
+for name in valid valid-service; do
+    ! id "$name" >/dev/null 2>&1 || { echo "this PC has an account '$name': not touching it"; exit 1; }
+done
 work=$(mktemp -d)
 
 fail() { echo "FAIL: $*"; journalctl -u valid.service -n 40 --no-pager || true; exit 1; }
