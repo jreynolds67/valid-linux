@@ -880,6 +880,73 @@ followed by a 46 ms reply, which is put right after 5 s. Against a real ntpd
 the 76 s watched; this one was back on it after 64 s. Not yet tried against the server it was
 seen with.
 
+## 6.27 Text round the clock read as the flash (2027-01-01)
+
+**What was seen.** VALID reading its own output, with saved text lines: about
+15 s after a start one cycle read -354.66 ms on all 16 channels, LOCKED, and
+the next one -0.01 again. The hand fit was 15 to 21 degrees off in between.
+
+**Cause.** The flash is found as a dip in the ratio of the clock's inner disc to
+the picture from 1.2 to 1.8 ring radii round it, below ONE level for the whole
+window of up to 16 s. Saved text goes on air some seconds after a start
+(6.18), and where it reaches into that part of the picture the ratio changes for
+good: a dip without an end, or one that swallows the real flash.
+
+1. The false flash was 4.366 s after the real one before it. Anything within
+   25 % of 4.004 s was taken for the length of a cycle, so the cycle was wrong.
+2. With a wrong cycle the line through the hand's angles fits no more, and the
+   epoch was then taken from the flash alone: the same false flash.
+3. LOCKED counted cycles. How well the hand fitted was shown, not checked.
+
+Any source can do this. Simulated captions that come and go near the clock gave
+LOCKED readings of typically 3 to 470 ms, once 1.5 s. Text farther out than 1.8
+radii did nothing.
+
+**Fix.**
+
+- Each picture's level is the median of the 61 round it. Text that comes or goes
+  moves the level with it.
+- The flash must darken the inner disc itself, and have its middle at the same
+  time there as in the ratio (0.02 pictures). Text round the clock moves only
+  the ratio, a change of brightness mostly the disc.
+- Where the ratio is not the same before and after a flash, the flash is timed
+  on the disc alone if that is steady, else left out.
+- The length of a cycle comes from flashes that find the hand at the same angle.
+- LOCKED needs both readings of the clock: a flash within a picture of where the
+  hand puts it, in the last five cycles, and a hand that keeps the pace of the
+  flashes (0.5 degrees over the window). Otherwise the value is shown, not LOCKED.
+  A signal without a hand is read from its flash, LOCKED, as before.
+
+**Ruled out:** the inner disc alone, without the ratio. A picture that gets 20 %
+darker then reads 364 ms off.
+
+**Checked** in `test_text_near_clock`, with a 720p generator picture: text that
+comes, goes, blinks or counts, text on the disc, a fade and a step in
+brightness all read within 0.02 ms. Before, five of the first nine cases were run, and
+each failed. Very large text blinking once a second can hide the flash often
+enough that LOCKED goes; the values stay right.
+
+**An older card, caught before the merge.** The first version stopped reading
+`media/Old Valid.mov`, which has no hand, a shallow flash (0.088) and a
+brightness that differs by 0.0018 of the ratio on every other picture. That was
+taken for a change beside each flash. Two pictures are now taken together when
+a flash's surroundings are checked. The case `flicker` has such a signal and
+fails on the first version.
+Read again with the fix: 85 readings, 81 LOCKED, each within 0.0001 ms of the
+version before this work; no reading of any recording changed its status.
+
+One line of the first version moved a compressed 1080p recording by up to
+0.0053 ms: a flash timed again without its damaged strips took its level from
+the pictures just round it, not from the whole window. No test needed that, and
+with the line as it was the recording reads exactly as before, so it was put back.
+
+**Processing in the chain.** Gamma 0.5 to 2, sharpening, softening, half the
+contrast with raised black, and crushed black with clipped white leave readings
+and LOCKED as they were, with a hand (`processed`) and with the flash alone
+(`processed_flash`). A picture in which nothing moves round the clock from the
+start gives no readings at all, before this work too: the clock is found by its
+movement.
+
 ## 7. Not yet verified
 
 - **Native 1080p59.94 render (§3.5).** The deployment format. The decoder

@@ -256,6 +256,14 @@ foreach(case odd_channels lost_picture dropout_recovery tone_switch voice_idents
   add_test(NAME live_robust_${case} COMMAND test_live_robust "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles" ${case})
 endforeach()
 
+# Text and brightness that change round the clock, and a hand and a flash that
+# do not agree. One test per case.
+add_executable(test_text_near_clock tests/test_text_near_clock.cpp)
+target_link_libraries(test_text_near_clock PRIVATE valid_core valid_gen)
+foreach(case appears captions blinks seconds on_disc fade gain_step no_hand flicker disagree processed processed_flash)
+  add_test(NAME text_near_clock_${case} COMMAND test_text_near_clock "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles" ${case})
+endforeach()
+
 add_executable(test_live_early_left tests/test_live_early_left.cpp)
 target_link_libraries(test_live_early_left PRIVATE valid_core valid_gen)
 add_test(NAME live_early_left COMMAND test_live_early_left "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles")

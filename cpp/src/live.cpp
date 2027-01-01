@@ -40,6 +40,11 @@ constexpr double kLearnGiveUpS = 24.0;
 // (Jack, Dec 18: 25 %): a reading on any VALID matters more than refusing
 // every dip a camera might make. A missed flash (2x) stays out.
 constexpr double kFlashCycleTolerance = 0.25;
+// The hand and the flash are two readings of one clock, and LOCKED needs both:
+// a flash in the window within a picture of where the hand puts it, and a hand
+// that turns once in the time between flashes. 0.5 deg over the window moves
+// its ends by 2.8 ms.
+constexpr double kAgreeFrames = 1.0, kHandSlipDeg = 0.5;
 // The drawn-ring fit replaces the motion map's clock only when it moves the
 // centre or radius by more than this fraction of the radius.
 constexpr double kSnapMinFraction = 0.04;
@@ -364,6 +369,8 @@ void Analyzer::reset_measurement(const std::string& why, double t_s) {
     paired_video_.clear();
     video_cut_ = -1e300;
     flash_times_.clear();
+    period_flash_.reset();
+    agreed_t_ = -1e300;
     flash_angles_.clear();
     learn_since_.reset();
     ring_.reset();
@@ -473,8 +480,9 @@ void Analyzer::push_frame(const video::Frame& f, double t_s) {
             break;
         case State::Running: {
             std::vector<float> polar(video::kAngularBins), strips(video::kFlashStrips);
-            const double flash = extractor_->extract(f, polar, strips);
-            video_feature(flash, polar, strips, t_s);
+            double disc = 0;
+            const double flash = extractor_->extract(f, polar, strips, &disc);
+            video_feature(flash, polar, strips, disc, t_s);
             // No hand where the clock was for a while: the picture may have
             // moved (a DVE, another source's framing). Look for the clock
             // again in the background; move only if it is somewhere else.
@@ -618,6 +626,8 @@ void Analyzer::drop_video(double t_s) {
                                        [&](double e) { return e > t_s - kHandSupportS; }),
                         paired_video_.end());
     flash_times_.clear();
+    period_flash_.reset();
+    agreed_t_ = -1e300;
     flash_angles_.clear();
     learn_since_.reset();
     ring_.reset();
@@ -634,12 +644,12 @@ void Analyzer::push_features(double flash_metric, std::span<const float> polar, 
     }
     last_frame_t_ = t_s;
     video_clock(t_s);
-    video_feature(flash_metric, polar, {}, t_s);
+    video_feature(flash_metric, polar, {}, 0, t_s);
 }
 
-void Analyzer::video_feature(double flash, std::span<const float> polar, std::span<const float> strips, double t_s) {
+void Analyzer::video_feature(double flash, std::span<const float> polar, std::span<const float> strips, double disc, double t_s) {
     if (std::isnan(hand_good_t_)) hand_good_t_ = t_s;
-    video_.push_back({t_s, flash, std::vector<float>(polar.begin(), polar.end()), std::vector<float>(strips.begin(), strips.end())});
+    video_.push_back({t_s, flash, std::vector<float>(polar.begin(), polar.end()), std::vector<float>(strips.begin(), strips.end()), disc});
     const double keep = cfg_.video_window_cycles * period();
     while (!video_.empty() && video_.front().t < t_s - keep) video_.pop_front();
 }
@@ -914,6 +924,8 @@ void Analyzer::analyze_video(bool final) {
                                            [&](double e) { return e > tb - kHandSupportS; }),
                             paired_video_.end());
         flash_times_.clear();
+        period_flash_.reset();
+        agreed_t_ = -1e300;
         flash_angles_.clear();
         learn_since_ = tb;
         ring_.reset();
@@ -944,9 +956,11 @@ void Analyzer::analyze_video(bool final) {
     const auto present = video::picture_present(polar);
     std::vector<float> strips;
     for (const auto& v : video_) strips.insert(strips.end(), v.strips.begin(), v.strips.end());
+    std::vector<double> disc;
     if (strips.size() != n * video::kFlashStrips) strips.clear();
-    for (auto& e : video::detect_flashes(flash)) {
-        if (!strips.empty()) e.vertex_frame = video::flash_vertex(e, strips);
+    else for (const auto& v : video_) disc.push_back(v.disc);
+    for (auto& e : video::detect_flashes(flash, 0.25, disc)) {
+        if (!strips.empty() && !e.from_disc) e.vertex_frame = video::flash_vertex(e, strips);
         if (e.vertex_frame < kFlashEdgeFrames || e.vertex_frame > static_cast<double>(n) - 1 - kFlashEdgeFrames) continue;
         if (std::find(present.begin() + static_cast<std::ptrdiff_t>(e.first),
                       present.begin() + static_cast<std::ptrdiff_t>(e.last) + 1, char{0}) !=
@@ -958,16 +972,25 @@ void Analyzer::analyze_video(bool final) {
                                       [&](double x) { return std::abs(x - t) < 0.5; });
         if (seen) continue;
         new_flash = true;
-        if (!flash_times_.empty() && t > flash_times_.back()) {
-            const double d = t - flash_times_.back();
-            const double nominal = cfg_.profile.cycle_period_s.value_or(kNominalPeriod);
-            if (std::abs(d - nominal) < kFlashCycleTolerance * nominal) {
-                flash_intervals_.push_back(d);
-                if (flash_intervals_.size() > 16) flash_intervals_.pop_front();
-            }
-        }
         flash_times_.push_back(t);
         if (flash_times_.size() > 8) flash_times_.pop_front();
+    }
+
+    // The cycle's length comes from flashes that find the hand at the same
+    // angle. Any two dips about a cycle apart set it before, and a false one
+    // made the hand fit no more (FINDINGS 6.27). With no hand to go by, all.
+    {
+        const bool hand = !video::hand_epochs_from_polar(polar, fps_, -90.0, period(), video::HandModel::Eccentric, kHandSupportS).rejected;
+        const double nominal = cfg_.profile.cycle_period_s.value_or(kNominalPeriod);
+        for (double r : hand ? clock_flashes(polar, flash_rel, period()) : flash_rel) {
+            const double t = frame_time(r * fps_);
+            if (period_flash_ && t < *period_flash_ + 0.5) continue;
+            if (period_flash_ && std::abs(t - *period_flash_ - nominal) < kFlashCycleTolerance * nominal) {
+                flash_intervals_.push_back(t - *period_flash_);
+                if (flash_intervals_.size() > 16) flash_intervals_.pop_front();
+            }
+            period_flash_ = t;
+        }
     }
 
     const double per = period();
@@ -1021,13 +1044,21 @@ void Analyzer::analyze_video(bool final) {
     // a picture that loses its clock must not get epochs extrapolated from
     // the line fitted over the frames before (they read 0.6 ms off).
     // At end of stream (final) the last epochs keep whatever coverage exists.
-    const auto hand = video::hand_epochs_from_polar(polar, fps_, event_angle_.value_or(-90.0), per,
-                                                    video::HandModel::Eccentric, final ? 0.0 : kHandSupportS);
+    auto hand = video::hand_epochs_from_polar(polar, fps_, event_angle_.value_or(-90.0), per,
+                                              video::HandModel::Eccentric, kHandSupportS);
+    // What is no hand is none at the end either.
+    if (final && !hand.rejected)
+        hand = video::hand_epochs_from_polar(polar, fps_, event_angle_.value_or(-90.0), per, video::HandModel::Eccentric, 0.0);
     hand_rms_ = std::isfinite(hand.rms_deg) ? std::optional<double>(hand.rms_deg) : std::nullopt;
     video_epochs_.clear();
+    bool sure = true;   // the hand and the flash agree
     if (hand.ok && !hand.epochs_s.empty()) {
         for (double e : hand.epochs_s) video_epochs_.push_back(frame_time(e * fps_));
         video_method_ = "hand";
+        for (double r : flash_rel)
+            for (double e : hand.epochs_s)
+                if (std::abs(r - e) * fps_ <= kAgreeFrames) agreed_t_ = std::max(agreed_t_, frame_time(r * fps_));
+        sure = hand.slip_deg <= kHandSlipDeg && video_.back().t - agreed_t_ <= (cfg_.video_window_cycles + 1.0) * per;
         hand_good_t_ = video_.back().t;
         hand_seen_here_ = true;
         if (motion_.frames() > 0) {  // the clock is back where it was: stop looking
@@ -1044,6 +1075,12 @@ void Analyzer::analyze_video(bool final) {
     } else {
         for (double r : flash_rel) video_epochs_.push_back(frame_time(r * fps_));
         video_method_ = flash_rel.empty() ? "none" : "flash";
+        // A signal without a hand is read from its flash. One whose hand turns
+        // at another rate than the flash repeats, or had one within the window,
+        // is not that: the two disagree, and the flash may be the false one.
+        if (hand.rejected)
+            sure = !(hand_seen_here_ && video_.back().t - hand_good_t_ < cfg_.video_window_cycles * per) &&
+                   video::hand_epochs_from_polar(polar, fps_, -90.0, std::nullopt, video::HandModel::Line, kHandSupportS).rejected;
         // On a card with no hand (an arc marker), a flash on the VALID cycle
         // shows the clock is where it was: no looking for it elsewhere, or
         // it would be re-located every few cycles, dropping its video each
@@ -1057,10 +1094,21 @@ void Analyzer::analyze_video(bool final) {
     const double half = per / 2.0;
     for (double e : video_epochs_) {
         if (e > settled && !final) continue;
+        // Taken while the two did not agree, and now they do: taken anew.
+        if (sure)
+            for (auto u = unsure_video_.begin(); u != unsure_video_.end(); ++u)
+                if (std::abs(*u - e) < half) {
+                    paired_video_.erase(std::remove(paired_video_.begin(), paired_video_.end(), *u), paired_video_.end());
+                    unsure_video_.erase(u);
+                    break;
+                }
         const bool have = std::any_of(paired_video_.begin(), paired_video_.end(),
                                       [&](double p) { return std::abs(p - e) < half; });
-        if (!have) paired_video_.insert(std::upper_bound(paired_video_.begin(), paired_video_.end(), e), e);
+        if (have) continue;
+        paired_video_.insert(std::upper_bound(paired_video_.begin(), paired_video_.end(), e), e);
+        if (!sure) unsure_video_.push_back(e);
     }
+    while (unsure_video_.size() > kKeepPairedVideo) unsure_video_.pop_front();
     while (paired_video_.size() > kKeepPairedVideo) paired_video_.pop_front();
 }
 
@@ -1648,6 +1696,7 @@ void Analyzer::analyze_channel(int ci, bool final, bool allow_f0, ChannelOutput&
         filter_push(c.window, c.stepped, delta, ci, a, out.events);
         if (c.window.size() == 1) c.doubted = before && std::abs(delta - *before) > kCutDoubtMs && a - video_cut_ < kCutDoubtS;
         if (c.window.size() >= 3) c.stepped = false;
+        c.unsure = std::find(unsure_video_.begin(), unsure_video_.end(), v) != unsure_video_.end();
         c.tone_since = now_;  // a VALID measurement: restart the no-VALID timer
         c.instant = delta;
         ++c.n_total;
@@ -1658,7 +1707,7 @@ void Analyzer::analyze_channel(int ci, bool final, bool allow_f0, ChannelOutput&
         m.video_epoch_s = v;
         m.delta_ms = delta;
         m.headline_ms = dsp::median(std::vector<double>(c.window.begin(), c.window.end()));
-        m.status = locked(c.window, c.stepped && !(c.doubted && c.window.size() < 2)) ? analysis::Status::Locked : analysis::Status::Acquiring;
+        m.status = !c.unsure && locked(c.window, c.stepped && !(c.doubted && c.window.size() < 2)) ? analysis::Status::Locked : analysis::Status::Acquiring;
         if (std::abs(m.headline_ms) > 0.8 * half * 1000.0) m.status = analysis::Status::RangeWarning;
         out.measurements.push_back(m);
     }
@@ -1720,7 +1769,7 @@ Snapshot Analyzer::snapshot() const {
             v.status = analysis::Status::NoVideoEvent;
         else if (!c.window.empty() && now_ - c.last_measured > kStaleCycles * period())
             v.status = analysis::Status::Acquiring;  // no new cycle for a while: the window is old
-        else if (locked(c.window, c.stepped && !(c.doubted && c.window.size() < 2))) v.status = analysis::Status::Locked;
+        else if (!c.unsure && locked(c.window, c.stepped && !(c.doubted && c.window.size() < 2))) v.status = analysis::Status::Locked;
         else v.status = analysis::Status::Acquiring;
         if (v.headline_ms && std::abs(*v.headline_ms) > 0.8 * half * 1000.0) v.status = analysis::Status::RangeWarning;
         if (v.status == analysis::Status::FamilyMismatch && !c.leg && c.noise_share > kNoisyShare)
