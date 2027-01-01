@@ -100,5 +100,17 @@ cmp -s /opt/valid/config/valid.json.previous "$config" || fail "the configuratio
 [ "$(systemctl is-enabled suspend.target || true)" != masked ] || fail "--remove left suspend off"
 rm -rf /opt/valid /etc/systemd/system/valid.service.d
 userdel valid
+
+# Where a person signs in as `valid`, VALID runs under another user.
+useradd --create-home --groups sudo valid
+"$here/install.sh" --binary "$binary" --config "$config"
+[ "$(ps -o user:20= -p "$(main_pid)" | tr -d ' ')" = valid-service ] || fail "runs as the person's account"
+[ "$(stat -c %U /opt/valid/config/valid.json)" = valid-service ] || fail "the configuration is not the service's"
+readings "beside an account called valid"
+"$here/install.sh" --remove
+id valid >/dev/null && [ -d /home/valid ] || fail "--remove touched the person's account"
+rm -rf /opt/valid
+userdel valid-service
+userdel --remove valid 2>/dev/null
 systemctl daemon-reload
 echo PASS
