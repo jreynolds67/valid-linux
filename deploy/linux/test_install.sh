@@ -65,6 +65,15 @@ systemctl is-enabled -q valid.service || fail "not started at boot"
 readings "installed"
 [ "$(ps -o user= -p "$(main_pid)")" = valid ] || fail "does not run as its own user"
 
+# A second copy, by another user, is refused before it touches anything.
+second=$(mktemp -d)
+cp "$config" "$second/valid.json"; chmod -R a+rX "$second"
+pid=$(main_pid)
+code=0; timeout 20 setpriv --reuid=65534 --regid=65534 --clear-groups /opt/valid/valid run --config "$second/valid.json" >/dev/null 2>"$second/err.txt" || code=$?
+[ "$code" = 3 ] && grep -q "already running" "$second/err.txt" || fail "a second copy: exit $code, $(cat "$second/err.txt")"
+[ "$(main_pid)" = "$pid" ] || fail "a refused second copy disturbed the service"
+readings "after a refused second copy"
+
 for signal in KILL SEGV TERM; do   # TERM ends it with code 0: still not a stop
     pid=$(main_pid)
     kill -$signal "$pid"
@@ -76,6 +85,18 @@ systemctl stop valid.service
 [ "$(systemctl show -P Result valid.service)" = success ] || fail "did not stop cleanly"
 sleep 8
 [ "$(main_pid)" = 0 ] || fail "came back after a stop"
+
+# With a copy by hand in its place the service waits, and takes over when that one is killed.
+"$binary" run --config "$work/run/config/$(basename "$config")" >/dev/null 2>"$work/hand.txt" & hand=$!
+readings "by hand again"
+systemctl start valid.service
+sleep 8
+[ "$(systemctl show -P ExecMainStatus valid.service)" = 3 ] || fail "the service was not refused beside a copy by hand"
+kill -0 "$hand" || fail "the service disturbed the copy by hand"
+kill -KILL "$hand"; wait "$hand" || true
+comes_back 0 "the copy by hand was killed"
+readings "after the copy by hand"
+systemctl stop valid.service
 
 # A setting made on the page, and this machine's own service setting, survive an update.
 echo '{"1": "kept"}' > /opt/valid/config/kept.json
