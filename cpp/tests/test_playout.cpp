@@ -219,16 +219,13 @@ static void test_qr_ptp() {
     for (const auto& t : c.times) CHECK(std::abs(phase_s(t.ns, f0) - by_the_clock) < 2e-6);
 }
 
-// UTC for the QR tests: the system time at construction, then the steady clock,
-// "another clock" is made from. A host whose system clock is being slewed (a macOS CI
-// runner gained about 0.6 ms a second) would otherwise add its own drift.
-struct SteadyUtc {
+// UTC for the QR tests, which "another clock" is made from: the clock the
+// simulated sender sends by, a counter nothing corrects. steady_clock follows the
+// corrections of the host's clock (GitHub's runners: 0.1 ms a second), which
+// would be added to what is measured.
+struct SenderUtc {
     std::int64_t base = utc::system_ns();
-    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
-    std::int64_t elapsed_ns() const {
-        return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
-    }
-    double host_drift_ms() const { return static_cast<double>(utc::system_ns() - base - elapsed_ns()) / 1e6; }
+    std::int64_t elapsed_ns() const { return utc::system_ns() - base; }
 };
 
 // A sender without RTP timestamps, with or without a clock to read.
@@ -248,7 +245,7 @@ private:
 // 7.5 ms in 15 s (without a clock to read: in part, following starts late).
 static void test_qr_follows_clock(bool clock) {
     LoopOptions lo;
-    const SteadyUtc host;
+    const SenderUtc host;
     lo.out.utc_now = [host] { return host.base + static_cast<std::int64_t>(static_cast<double>(host.elapsed_ns()) * 1.0005); };
     lo.wrap = [clock](std::unique_ptr<playout::Output> o) { return std::make_unique<NoStamps>(std::move(o), clock); };
     Loop l(config(0), lo);
@@ -257,7 +254,7 @@ static void test_qr_follows_clock(bool clock) {
     std::this_thread::sleep_for(std::chrono::seconds(15));
     const auto st = l.out->stats();
     const double moved_ms = static_cast<double>(st.qr_utc_frame0_ns - start) / 1e6;
-    std::printf("  QR picture 0 followed the sender (its clock read: %d): moved %+.3f ms (host clock drift %+.3f ms)\n", clock, moved_ms, host.host_drift_ms());
+    std::printf("  QR picture 0 followed the sender (its clock read: %d): moved %+.3f ms\n", clock, moved_ms);
     CHECK(!st.qr_time_ptp && start != 0);
     if (clock) CHECK(moved_ms > 6.5 && moved_ms < 8.5);
     else CHECK(moved_ms > 1.0 && moved_ms < 12.0);
@@ -282,7 +279,7 @@ static std::vector<double> frame0_steps(const playout::GeneratorOutput& out) {
 // 100 ppm it moves by 0.1 ms at each look.
 static void test_qr_time_is_not_held() {
     LoopOptions lo;
-    const SteadyUtc host;
+    const SenderUtc host;
     lo.out.utc_now = [host] { return host.base + static_cast<std::int64_t>(static_cast<double>(host.elapsed_ns()) * 1.0001); };
     lo.wrap = [](std::unique_ptr<playout::Output> o) { return std::make_unique<NoStamps>(std::move(o), true); };
     Loop l(config(0), lo);
