@@ -388,7 +388,6 @@ void Analyzer::push_audio(std::span<const double> interleaved, int channels, dou
             ch.sq_sum = 0;
         }
         if (ch.env.empty()) ch.env_base = audio_next_;
-        ch.env.reserve(ch.env.size() + n);
         for (std::size_t i = 0; i < n; ++i) {
             double x = interleaved[i * static_cast<std::size_t>(channels) + c];
             // Two transposed direct-form II biquads: 4th-order Butterworth high-pass.
@@ -435,16 +434,21 @@ void Analyzer::scan_audio(int ci, bool final) {
         const auto blk = std::max<std::int64_t>(1, std::lround(0.001 * fs));
         const std::int64_t b0 = lo - need_before;
         const auto nb = static_cast<std::size_t>((std::min(end, hi + 6 * blk) - b0) / blk);
-        std::vector<double> bm(nb, 0.0);
+        // Each block's maximum and where it is. The 0.45 s before lo is needed
+        // only for the floor of a real candidate: going through it on every
+        // call cost a whole core with the network's 1 ms pieces of sound.
+        std::vector<double> bm(nb, -1.0);   // -1: not worked out yet
         std::vector<std::int64_t> bi(nb, 0);
-        for (std::size_t b = 0; b < nb; ++b) {
+        auto work_out = [&](std::size_t b) {
+            if (bm[b] >= 0) return;
             const std::int64_t s = b0 + static_cast<std::int64_t>(b) * blk;
             double m = -1;
             for (std::int64_t i = s; i < s + blk; ++i)
                 if (E(i) > m) { m = E(i); bi[b] = i; }
             bm[b] = m;
-        }
+        };
         const std::size_t first_b = static_cast<std::size_t>((lo - b0) / blk);
+        for (std::size_t b = first_b - 5; b < nb; ++b) work_out(b);
         const double S = kClickSpacingS * fs;
         for (std::size_t b = first_b; b + 5 < nb; ++b) {
             const std::int64_t p = bi[b];
@@ -453,27 +457,38 @@ void Analyzer::scan_audio(int ci, bool final) {
             for (std::size_t k = b - 5; k <= b + 5 && is_max; ++k)
                 if (k != b && bm[k] > bm[b]) is_max = false;
             if (!is_max || bm[b] <= 0) continue;
-            // Floor: 20th percentile of block maxima 50..400 ms before.
-            std::vector<double> fl;
-            for (std::size_t k = (b >= 400 ? b - 400 : 0); k + 50 < b; ++k) fl.push_back(bm[k]);
-            if (fl.size() < 100) continue;
-            std::nth_element(fl.begin(), fl.begin() + static_cast<std::ptrdiff_t>(fl.size() / 5), fl.end());
-            const double floor = std::max(fl[fl.size() / 5], 1e-5);  // -100 dBFS: digital silence is not a floor
             const double ep = E(p);
-            if (ep < 5 * floor) continue;
             const double tol = kClickTolS * fs, offw = kOffHalfS * fs;
             // Must be the first click: nothing click-like 25 ms before.
             if (max_in(p - S - tol, p - S + tol) >= 0.3 * ep) continue;
-            int found = 0;
-            std::vector<int> ks{0};
+            std::array<double, kClicks> ons{};   // 0: no click there
+            int clicks = 0;
             for (int k = 1; k < kClicks; ++k) {
                 const double on = max_in(p + k * S - tol, p + k * S + tol);
+                if (on < 0.3 * ep) continue;
                 const double off = max_in(p + (k - 0.5) * S - offw, p + (k - 0.5) * S + offw);
-                if (on >= 0.3 * ep && on >= 4 * floor && off <= 0.35 * on) {
+                if (off > 0.35 * on) continue;
+                ons[static_cast<std::size_t>(k)] = on;
+                ++clicks;
+            }
+            if (clicks < 4) continue;
+            // Floor: 20th percentile of block maxima 50..400 ms before.
+            std::vector<double> fl;
+            for (std::size_t k = (b >= 400 ? b - 400 : 0); k + 50 < b; ++k) {
+                work_out(k);
+                fl.push_back(bm[k]);
+            }
+            if (fl.size() < 100) continue;
+            std::nth_element(fl.begin(), fl.begin() + static_cast<std::ptrdiff_t>(fl.size() / 5), fl.end());
+            const double floor = std::max(fl[fl.size() / 5], 1e-5);  // -100 dBFS: digital silence is not a floor
+            if (ep < 5 * floor) continue;
+            int found = 0;
+            std::vector<int> ks{0};
+            for (int k = 1; k < kClicks; ++k)
+                if (ons[static_cast<std::size_t>(k)] >= 4 * floor) {
                     ++found;
                     ks.push_back(k);
                 }
-            }
             if (found < 4) continue;
             // The burst: >= 10 dB over the floor through most of its length.
             double bs = 0;
