@@ -646,6 +646,7 @@ std::vector<FlashEvent> detect_flashes(std::span<const double> metric, double mi
 std::vector<double> steady_surround(std::span<const float> sectors) {
     constexpr std::size_t S = kSurroundSectors;
     constexpr double kOwnChange = 0.01;     // of its level: more than this and something moves in it
+    constexpr double kOverNoise = 3.0;      // times what the sectors usually change alone: noise moves all of them
     constexpr std::size_t kLeastKept = S / 3;
     const std::size_t n = sectors.size() / S;
     if (n < 2) return {};
@@ -663,12 +664,16 @@ std::vector<double> steady_surround(std::span<const float> sectors) {
     // Its 5 % highest and lowest pictures do not count: the line that crosses
     // the picture in the flash is no reason to leave a sector out.
     const std::size_t edge = n / 20;
-    std::vector<std::size_t> kept;
+    std::array<double, S> own{};
     for (std::size_t k = 0; k < S; ++k) {
         for (std::size_t i = 0; i < n; ++i) v[i] = common[i] > 0 ? x[i * S + k] / common[i] : 1.0;
         std::sort(v.begin(), v.end());
-        if (usual[k] > 0 && v[n - 1 - edge] - v[edge] < kOwnChange) kept.push_back(k);
+        own[k] = v[n - 1 - edge] - v[edge];
     }
+    const double limit = std::max(kOwnChange, kOverNoise * dsp::median(std::vector<double>(own.begin(), own.end())));
+    std::vector<std::size_t> kept;
+    for (std::size_t k = 0; k < S; ++k)
+        if (usual[k] > 0 && own[k] < limit) kept.push_back(k);
     if (kept.size() == S || kept.size() < kLeastKept) return {};
     std::vector<double> out(n);
     double level = 0;

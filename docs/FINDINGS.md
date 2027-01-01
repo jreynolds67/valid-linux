@@ -958,8 +958,8 @@ change the level round the clock in every picture. That counts as the picture's
 noise, and the limits of 6.27 widen with the noise: 15 times for "the same before
 and after the flash", 8 times for "the same middle". *Fix:* the picture round the
 clock is split into 36 sectors. What they have in common (a fade) is taken out,
-and a sector that still changes by more than 1 % is left out of the level
-(`steady_surround`). With fewer than 12 left, all are used, as before. The same
+and a sector that still changes by more than 1 %, and by more than three times
+what the sectors usually do (noise), is left out of the level (`steady_surround`). With fewer than 12 left, all are used, as before. The same
 timecodes now read within 0.04 ms.
 
 **A picture that moved by 10 to 20 % of the ring radius while it was read was
