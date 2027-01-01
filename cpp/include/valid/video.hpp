@@ -21,6 +21,7 @@ namespace valid::video {
 inline constexpr int kAngularBins = 720;   // polar samples per frame
 inline constexpr int kPolarRadii = 24;     // radii averaged per bin
 inline constexpr int kFlashStrips = 512;   // parts of the inner disc the flash is timed in: half a row each, up to 1080 lines
+inline constexpr int kSurroundSectors = 36; // parts of the picture round the clock, 10 degrees each
 inline constexpr int kAcquireFrames = 240; // one 4 s cycle at 59.94
 inline constexpr int kBandFrames = 120;
 
@@ -149,11 +150,15 @@ public:
     // disc_out, when given: the mean luma of the inner disc alone.
     // strips_out, when given: kFlashStrips values that add up to the metric,
     // one for each row, left and right of the centre (packets carry less than half a row).
-    double extract(const Frame& f, std::span<float> polar_out, std::span<float> strips_out = {}, double* disc_out = nullptr) const;
+    // sectors_out, when given: the mean luma of each of kSurroundSectors parts
+    // of the annulus.
+    double extract(const Frame& f, std::span<float> polar_out, std::span<float> strips_out = {}, double* disc_out = nullptr,
+                   std::span<float> sectors_out = {}) const;
 
 private:
     std::vector<std::int32_t> polar_index_;   // [radius][bin] -> y*width+x
-    std::vector<std::int32_t> pie_index_, surround_index_;
+    std::vector<std::int32_t> pie_index_;
+    std::vector<std::int32_t> surround_index_[kSurroundSectors];
     std::vector<std::uint16_t> pie_strip_;    // the strip of each pie_index_
     int width_ = 0;
 };
@@ -187,6 +192,13 @@ constexpr double kFlashSameFrames = 0.02;  // between the two middles, at most; 
 std::vector<FlashEvent> detect_flashes(std::span<const double> metric,
                                        double min_prominence = 0.25,
                                        std::span<const double> disc = {});
+
+// The level round the clock in each picture, from the sectors of the annulus
+// (frames x kSurroundSectors, FeatureExtractor::extract) that only change
+// together: one where something of its own moves, such as a running timecode, is
+// left out (FINDINGS 6.28). Empty where there is none to leave out, or where
+// too few stay (the whole picture changes): then the whole annulus is the level.
+std::vector<double> steady_surround(std::span<const float> sectors);
 
 // The vertex of a flash with damaged parts of the picture left out. An ST 2110
 // card can hand over a few rows from one or two pictures earlier (docs/

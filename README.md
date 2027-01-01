@@ -407,8 +407,8 @@ generate --help` lists every option. It needs no card.
   - `bounce`: no ring; a small ball bounces round the picture for
     freeze-frame checks;
   - `off`: no circle. The epoch crosshair stays in every mode.
-  The reader times the hand, so it measures video in `blits`, `glits` and
-  `blank` only.
+  The reader times the flash and averages it with the hand. In `off` and
+  `bounce` there is no hand, and it reads the flash alone.
 - **Edge markers:** a 1 px white dashed line round the picture edge (60 on,
   60 off at 1080). On by default; `--no-edge-markers` / config
   `edge_markers: false` / the Settings checkbox turns it off.

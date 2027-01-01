@@ -45,6 +45,12 @@ constexpr double kFlashCycleTolerance = 0.25;
 // that turns once in the time between flashes. 0.5 deg over the window moves
 // its ends by 2.8 ms.
 constexpr double kAgreeFrames = 1.0, kHandSlipDeg = 0.5;
+// The clock taken from the flash alone: this many in a row, a cycle apart and
+// as far apart as each other, each deeper than a picture's own changes usually
+// are (Old Valid.mov's are 0.088) and about as short as a flash.
+constexpr std::size_t kFlashesToFind = 3;
+constexpr double kBandInner = 0.908, kBandOuter = 0.996;   // the hand's, in ring radii (measured, the profiles' polar_band_fraction)
+constexpr double kFindEvenS = 0.02, kFindDepth = 0.04, kFindWidestS = 0.4;
 // The drawn-ring fit replaces the motion map's clock only when it moves the
 // centre or radius by more than this fraction of the radius.
 constexpr double kSnapMinFraction = 0.04;
@@ -173,7 +179,9 @@ constexpr double kClockRadiusTolerance = 0.20;
 // changed by more than this fraction of the ring radius.
 constexpr double kRelocateCycles = 1.0;
 constexpr double kRelocateMoveFraction = 0.03;
-constexpr double kClockCenterTolerance = 0.25;  // of the expected ring radius
+// How far off the centre a picture is still read (Jack, Jan 1 2027: 20 % of the
+// ring radius at most, and nothing outside it), and 2 % for the search's own error.
+constexpr double kClockCenterTolerance = 0.20 + 0.02;
 // BLITS timing. The Hitomi 12 s sequence is three VALID cycles; its
 // section-3 tone ends at 11.8 s nominal (x period/4 s) and lasts 1.7 s.
 // Tech 3304's 13.4 s sequence does not repeat with the ring and is not
@@ -310,7 +318,7 @@ Analyzer::Analyzer(Config cfg) : cfg_(std::move(cfg)), blits_(cfg_.format.sample
 
 void Analyzer::emit(double t, std::string text) { events_.push_back({t, std::move(text)}); }
 
-std::optional<std::string> Analyzer::implausible_clock(const video::ClockGeometry& g, bool anywhere) const {
+std::optional<std::string> Analyzer::implausible_clock(const video::ClockGeometry& g, bool* off_center) const {
     char buf[256];
     // The ring must lie inside the picture. Sensor noise over a whole
     // camera picture otherwise "locates" a clock the size of the frame.
@@ -328,10 +336,12 @@ std::optional<std::string> Analyzer::implausible_clock(const video::ClockGeometr
     const double r = *p.ring_radius_fraction * g.height;
     bool ok = std::abs(g.ring_radius - r) <= kClockRadiusTolerance * r;
     double cx = g.width / 2.0, cy = g.height / 2.0;
-    if (p.clock_center_x_fraction && p.clock_center_y_fraction && !anywhere) {
+    if (p.clock_center_x_fraction && p.clock_center_y_fraction) {
         cx = *p.clock_center_x_fraction * g.width;
         cy = *p.clock_center_y_fraction * g.height;
-        ok = ok && std::hypot(g.center_x - cx, g.center_y - cy) <= kClockCenterTolerance * r;
+        const bool centered = std::hypot(g.center_x - cx, g.center_y - cy) <= kClockCenterTolerance * r;
+        if (off_center) *off_center = ok && !centered;
+        ok = ok && centered;
     }
     if (ok) return std::nullopt;
     std::snprintf(buf, sizeof buf,
@@ -389,6 +399,10 @@ void Analyzer::reset_measurement(const std::string& why, double t_s) {
     // would wait for the old timeline to come round again.
     now_ = t_s;
     last_frame_t_.reset();
+    flash_extractor_.reset();
+    flash_pictures_.clear();
+    flash_looked_t_ = -1e300;
+    off_center_ = false;
     hand_good_t_ = NAN;
     motion_ = video::MotionAccumulator(lag_);  // and any background re-locate
     qr_boxes_.clear();
@@ -421,6 +435,8 @@ void Analyzer::set_clock(const video::ClockGeometry& g, video::PolarBand band) {
     band_ = band;
     extractor_.emplace(g, band);
     state_ = State::Running;
+    found_by_flash_ = false;
+    off_center_ = false;
     hand_good_t_ = NAN;  // first frame starts the clock (see video_feature)
     hand_seen_here_ = false;
 }
@@ -458,12 +474,23 @@ void Analyzer::push_frame(const video::Frame& f, double t_s) {
 
     switch (state_) {
         case State::Acquiring:
-            if (const auto g = locate_step(f, t_s, false)) {
+            if (const auto g = locate_step(f, t_s)) {
                 geom_ = snap_to_ring(f, *g, t_s);
                 band_meter_.emplace(*geom_, lag_);
                 state_ = State::MeasuringBand;
                 emit(t_s, fmt("clock located at (%.1f, %.1f), radius %.1f px", geom_->center_x,
                               geom_->center_y, geom_->ring_radius));
+                flash_extractor_.reset();
+                flash_pictures_.clear();
+            } else if (acquire_failed_ && !off_center_ && flash_step(f, t_s)) {
+                state_ = State::Running;
+                hand_good_t_ = t_s;
+                hand_seen_here_ = false;
+                found_by_flash_ = true;
+                motion_ = video::MotionAccumulator(lag_);
+                qr_boxes_.clear();
+                emit(t_s, fmt("no clock that turns; flash found at (%.1f, %.1f), radius %.1f px: running on the flash",
+                              geom_->center_x, geom_->center_y, geom_->ring_radius));
             }
             break;
         case State::MeasuringBand:
@@ -473,6 +500,7 @@ void Analyzer::push_frame(const video::Frame& f, double t_s) {
                 band_meter_.reset();
                 extractor_.emplace(*geom_, *band_);
                 state_ = State::Running;
+                found_by_flash_ = false;
                 hand_good_t_ = t_s;
                 hand_seen_here_ = false;
                 emit(t_s, fmt("hand band %.0f-%.0f px; running", band_->lo, band_->hi));
@@ -481,15 +509,14 @@ void Analyzer::push_frame(const video::Frame& f, double t_s) {
         case State::Running: {
             std::vector<float> polar(video::kAngularBins), strips(video::kFlashStrips);
             double disc = 0;
-            const double flash = extractor_->extract(f, polar, strips, &disc);
-            video_feature(flash, polar, strips, disc, t_s);
+            std::vector<float> sectors(video::kSurroundSectors);
+            const double flash = extractor_->extract(f, polar, strips, &disc, sectors);
+            video_feature(flash, polar, strips, disc, sectors, t_s);
             // No hand where the clock was for a while: the picture may have
             // moved (a DVE, another source's framing). Look for the clock
             // again in the background; move only if it is somewhere else.
             if (!std::isnan(hand_good_t_) && t_s - hand_good_t_ > kRelocateCycles * period()) {
-                // Anywhere in the picture: a DVE can put it far from where
-                // the profile expects; the hand fit then checks it is one.
-                if (auto g = locate_step(f, t_s, true)) {
+                if (auto g = locate_step(f, t_s)) {
                     g = snap_to_ring(f, *g, t_s);
                     const double r = geom_->ring_radius;
                     const bool moved = std::hypot(g->center_x - geom_->center_x, g->center_y - geom_->center_y) > kRelocateMoveFraction * r ||
@@ -548,7 +575,7 @@ static std::string area_text(const std::vector<std::uint8_t>& area, int width) {
     return buf;
 }
 
-std::optional<video::ClockGeometry> Analyzer::locate_step(const video::Frame& f, double t_s, bool anywhere) {
+std::optional<video::ClockGeometry> Analyzer::locate_step(const video::Frame& f, double t_s) {
     motion_.add(f);
     // A QR code changes every second: find it now and then (a code may be
     // mid-change on any one frame) and keep it out of the map.
@@ -572,10 +599,24 @@ std::optional<video::ClockGeometry> Analyzer::locate_step(const video::Frame& f,
     if (motion_.frames() < video::kAcquireFrames) return std::nullopt;
     for (const auto& b : qr_boxes_) motion_.clear(b[0], b[1], b[2], b[3]);
     qr_boxes_.clear();
-    std::optional<video::ClockGeometry> out;
+    std::optional<video::ClockGeometry> out, moved_to;
+    bool still_off = false;
     try {
         std::vector<std::uint8_t> area;
         std::string left_out;
+        // A ring of the clock's size outside the centre area: the picture has
+        // been moved too far to be read. Said once, and nothing is read until
+        // a search finds no such thing out there. The drawn ring must be seen
+        // once; a later search may miss it, depending on where the hand is.
+        const auto check = [&](const video::ClockGeometry& c) {
+            bool off = false;
+            const auto why = implausible_clock(c, &off);
+            if (!off) return why;
+            still_off = true;
+            const auto ring = video::refine_ring(f, c);
+            if (ring && (implausible_clock(*ring, &off), off)) moved_to = *ring;
+            return why;
+        };
         auto g = video::locate_clock(motion_.activity(), f.width, f.height, &area);
         // Something else moved more than the clock (a QR code the finder
         // could not read, a damaged part of one picture): leave it out and look
@@ -583,7 +624,7 @@ std::optional<video::ClockGeometry> Analyzer::locate_step(const video::Frame& f,
         // square round the circle fitted to it: round a title line above the
         // clock that square took the top of the ring with it, and the clock
         // was found 8 px too low (1080i, 2026-12-25).
-        for (int tries = 0; tries < kLocateTries && implausible_clock(g, anywhere); ++tries) {
+        for (int tries = 0; tries < kLocateTries && check(g); ++tries) {
             left_out += area_text(area, f.width);
             motion_.clear(area, kLeaveOutMargin);
             try {
@@ -592,7 +633,7 @@ std::optional<video::ClockGeometry> Analyzer::locate_step(const video::Frame& f,
                 break;
             }
         }
-        if (const auto why = implausible_clock(g, anywhere)) throw std::runtime_error(*why);
+        if (const auto why = check(g)) throw std::runtime_error(*why);
         // locate_clock takes the clock's edge at a share of the strongest movement
         // in the picture. Where that is something else, such as the digits of
         // a burned-in timecode, the clock comes out too small, or part of it
@@ -602,19 +643,72 @@ std::optional<video::ClockGeometry> Analyzer::locate_step(const video::Frame& f,
         if (peaks.outside > kOtherMotion * peaks.inside) {
             motion_.clear_outside(g.center_x, g.center_y, reach);
             const auto alone = video::locate_clock(motion_.activity(), f.width, f.height, nullptr);
-            if (!implausible_clock(alone, anywhere)) g = alone;
+            if (!implausible_clock(alone)) g = alone;
         }
         if (!left_out.empty()) emit(t_s, "clock search: left out what else moved," + left_out);
         out = g;
         acquire_failed_ = false;
+        off_center_ = false;
     } catch (const std::exception& ex) {
         // Reported once per run of failures: a picture with no clock (Glass
         // in AUTO mode, a camera) would repeat it every cycle.
-        if (!acquire_failed_) emit(t_s, std::string("clock not found (") + ex.what() + "); retrying");
+        if (moved_to || (off_center_ && still_off)) {
+            if (!off_center_)
+                emit(t_s, fmt("the picture is off centre, clock at (%.1f, %.1f): not read", moved_to->center_x, moved_to->center_y));
+        } else if (!acquire_failed_) {
+            emit(t_s, std::string("clock not found (") + ex.what() + "); retrying");
+        }
+        off_center_ = moved_to || (off_center_ && still_off);
+        if (off_center_) flash_pictures_.clear();
         acquire_failed_ = true;
     }
     motion_ = video::MotionAccumulator(lag_);
     return out;
+}
+
+bool Analyzer::flash_step(const video::Frame& f, double t_s) {
+    const auto& p = cfg_.profile;
+    if (!p.ring_radius_fraction || !p.clock_center_x_fraction || !p.clock_center_y_fraction) return false;
+    const double r = *p.ring_radius_fraction * f.height;
+    const video::ClockGeometry g{*p.clock_center_x_fraction * f.width, *p.clock_center_y_fraction * f.height, r, f.width, f.height};
+    const video::PolarBand band{kBandInner * r, kBandOuter * r};
+    if (!flash_extractor_) flash_extractor_.emplace(g, band);
+    std::vector<float> polar(video::kAngularBins);
+    FlashPicture now;
+    now.t = t_s;
+    now.sectors.resize(video::kSurroundSectors);
+    now.flash = flash_extractor_->extract(f, polar, {}, &now.disc, now.sectors);
+    flash_pictures_.push_back(std::move(now));
+    const double nominal = p.cycle_period_s.value_or(kNominalPeriod);
+    const double keep = (1 + kFlashCycleTolerance) * nominal * static_cast<double>(kFlashesToFind);
+    while (flash_pictures_.front().t < t_s - keep) flash_pictures_.pop_front();
+    if (flash_pictures_.size() < 60 || t_s - flash_looked_t_ < 1.0) return false;
+    flash_looked_t_ = t_s;
+    std::vector<double> flash, disc;
+    std::vector<float> sectors;
+    for (const auto& x : flash_pictures_) {
+        flash.push_back(x.flash);
+        disc.push_back(x.disc);
+        sectors.insert(sectors.end(), x.sectors.begin(), x.sectors.end());
+    }
+    const auto level = video::steady_surround(sectors);
+    for (std::size_t i = 0; i < level.size(); ++i)
+        if (level[i] > 0) flash[i] = disc[i] / level[i];
+    const auto found = video::detect_flashes(flash, 0.25, disc);
+    if (found.size() < kFlashesToFind) return false;
+    std::vector<double> apart;
+    for (std::size_t i = 0; i < found.size(); ++i) {
+        if (found[i].depth < kFindDepth || found[i].width_frames > kFindWidestS * fps_) return false;
+        if (i) apart.push_back((found[i].vertex_frame - found[i - 1].vertex_frame) / fps_);
+    }
+    const auto [least, most] = std::minmax_element(apart.begin(), apart.end());
+    if (*most - *least > kFindEvenS || std::abs(*most - nominal) > kFlashCycleTolerance * nominal) return false;
+    geom_ = g;
+    band_ = band;
+    extractor_ = std::move(flash_extractor_);
+    flash_extractor_.reset();
+    flash_pictures_.clear();
+    return true;
 }
 
 void Analyzer::drop_video(double t_s) {
@@ -644,12 +738,14 @@ void Analyzer::push_features(double flash_metric, std::span<const float> polar, 
     }
     last_frame_t_ = t_s;
     video_clock(t_s);
-    video_feature(flash_metric, polar, {}, 0, t_s);
+    video_feature(flash_metric, polar, {}, 0, {}, t_s);
 }
 
-void Analyzer::video_feature(double flash, std::span<const float> polar, std::span<const float> strips, double disc, double t_s) {
+void Analyzer::video_feature(double flash, std::span<const float> polar, std::span<const float> strips, double disc,
+                             std::span<const float> sectors, double t_s) {
     if (std::isnan(hand_good_t_)) hand_good_t_ = t_s;
-    video_.push_back({t_s, flash, std::vector<float>(polar.begin(), polar.end()), std::vector<float>(strips.begin(), strips.end()), disc});
+    video_.push_back({t_s, flash, std::vector<float>(polar.begin(), polar.end()), std::vector<float>(strips.begin(), strips.end()), disc,
+                      std::vector<float>(sectors.begin(), sectors.end())});
     const double keep = cfg_.video_window_cycles * period();
     while (!video_.empty() && video_.front().t < t_s - keep) video_.pop_front();
 }
@@ -917,6 +1013,11 @@ void Analyzer::analyze_video(bool final) {
     // after the cut, and drop what was learned or frozen from across it.
     if (const auto b = video::hand_track_break(polar, fps_, period()); b && *b > 0) {
         const double tb = video_[*b].t;
+        // Cut after cut with nothing read between them is no switcher: the clock
+        // has moved a little, and its hand is where it is looked for during part
+        // of each turn only (FINDINGS 6.28). The search for it is not put off again.
+        const bool again = !read_since_cut_ && tb - video_cut_ < period();
+        read_since_cut_ = false;
         video_cut_ = tb;
         emit(tb, fmt("picture cut at %.2f s: the clock hand changed phase; video fit restarted", tb));
         video_.erase(video_.begin(), video_.begin() + static_cast<std::ptrdiff_t>(*b));
@@ -932,9 +1033,11 @@ void Analyzer::analyze_video(bool final) {
         ring_seq_.reset();
         // A new picture: give it time to show its hand before looking for
         // the clock elsewhere, and look only at it when that starts.
-        hand_good_t_ = tb;
-        motion_ = video::MotionAccumulator(lag_);
-        qr_boxes_.clear();
+        if (!again) {
+            hand_good_t_ = tb;
+            motion_ = video::MotionAccumulator(lag_);
+            qr_boxes_.clear();
+        }
         if (video_.size() < 60) { video_epochs_.clear(); video_method_ = "none"; return; }
         polar = polar_of();
     }
@@ -959,6 +1062,19 @@ void Analyzer::analyze_video(bool final) {
     std::vector<double> disc;
     if (strips.size() != n * video::kFlashStrips) strips.clear();
     else for (const auto& v : video_) disc.push_back(v.disc);
+    // Measured against the parts of the picture round the clock that hold still.
+    if (!disc.empty()) {
+        std::vector<float> sectors;
+        for (const auto& v : video_) sectors.insert(sectors.end(), v.sectors.begin(), v.sectors.end());
+        const auto level = video::steady_surround(sectors);
+        if (level.size() == n)
+            for (std::size_t i = 0; i < n; ++i) {
+                if (!(level[i] > 0) || !(flash[i] > 0)) continue;
+                const double m = disc[i] / level[i];
+                for (std::size_t s = i * video::kFlashStrips; s < (i + 1) * video::kFlashStrips; ++s) strips[s] *= static_cast<float>(m / flash[i]);
+                flash[i] = m;
+            }
+    }
     for (auto& e : video::detect_flashes(flash, 0.25, disc)) {
         if (!strips.empty() && !e.from_disc) e.vertex_frame = video::flash_vertex(e, strips);
         if (e.vertex_frame < kFlashEdgeFrames || e.vertex_frame > static_cast<double>(n) - 1 - kFlashEdgeFrames) continue;
@@ -1023,7 +1139,7 @@ void Analyzer::analyze_video(bool final) {
     } else if (auto learned = video::robust_circular_mean_deg(flash_angles_)) {
         event_angle_ = learned;
         event_angle_source_ = "calibrated from flash";
-    } else if (video_.back().t - *learn_since_ < kLearnGiveUpS && !final) {
+    } else if (!found_by_flash_ && video_.back().t - *learn_since_ < kLearnGiveUpS && !final) {
         if (auto r = video::read_ring_turn(polar)) ring_ = r;
         video_epochs_.clear();
         video_method_ = "none";
@@ -1061,11 +1177,14 @@ void Analyzer::analyze_video(bool final) {
         sure = hand.slip_deg <= kHandSlipDeg && video_.back().t - agreed_t_ <= (cfg_.video_window_cycles + 1.0) * per;
         hand_good_t_ = video_.back().t;
         hand_seen_here_ = true;
+        read_since_cut_ = true;
+        off_center_ = false;
         if (motion_.frames() > 0) {  // the clock is back where it was: stop looking
             motion_ = video::MotionAccumulator(lag_);
             qr_boxes_.clear();
         }
-    } else if (hand.rejected && !flash_train_on_cycle()) {
+    } else if (off_center_ || (hand.rejected && !flash_train_on_cycle())) {
+        // Outside the centre area nothing is read, the flash neither. Or:
         // Frames that move but do not follow a hand (a camera, graphics):
         // no clock in the picture, and its "flashes" are not the flash.
         // A flash that repeats on the profile's cycle is the clock's own,
@@ -1086,7 +1205,9 @@ void Analyzer::analyze_video(bool final) {
         // it would be re-located every few cycles, dropping its video each
         // time. Where a hand has been read, losing it still means the
         // picture may have moved (a DVE), and the flash does not hold it.
-        if (hand.rejected && !flash_rel.empty() && !hand_seen_here_) hand_good_t_ = video_.back().t;
+        // So does a flash that was found without a circle, as long as it goes on.
+        if ((hand.rejected || (found_by_flash_ && flash_train_on_cycle())) && !flash_rel.empty() && !hand_seen_here_)
+            hand_good_t_ = video_.back().t;
     }
 
     // Freeze each epoch the first time it is settled in the window.

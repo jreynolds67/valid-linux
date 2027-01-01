@@ -944,8 +944,48 @@ with the line as it was the recording reads exactly as before, so it was put bac
 contrast with raised black, and crushed black with clipped white leave readings
 and LOCKED as they were, with a hand (`processed`) and with the flash alone
 (`processed_flash`). A picture in which nothing moves round the clock from the
-start gives no readings at all, before this work too: the clock is found by its
-movement.
+start gave no readings at all, before this work too: see 6.28.
+
+## 6.28 A running timecode, a moved picture, a flash without a circle (2027-01-01)
+
+Found in a review of how the flash and the circle are read. Errors are against a
+720p generator picture with its true offset of 0.
+
+**A timecode that runs all the time beside the clock** read up to 11.1 ms wrong,
+LOCKED, before 6.27 and up to 3.8 ms after it, where its digits began 1.05 to 1.7
+ring radii from the centre. From 1.85 radii on it did nothing. *Cause:* the digits
+change the level round the clock in every picture. That counts as the picture's
+noise, and the limits of 6.27 widen with the noise: 15 times for "the same before
+and after the flash", 8 times for "the same middle". *Fix:* the picture round the
+clock is split into 36 sectors. What they have in common (a fade) is taken out,
+and a sector that still changes by more than 1 %, and by more than three times
+what the sectors usually do (noise), is left out of the level (`steady_surround`). With fewer than 12 left, all are used, as before. The same
+timecodes now read within 0.04 ms.
+
+**A picture that moved by 10 to 20 % of the ring radius while it was read was
+never read again.** *Cause:* the hand is then where it is looked for during half
+of each turn only. Each change was taken for a cut to another picture, and each
+cut put off the search for the clock by a cycle. *Fix:* cut after cut with
+nothing read between them puts it off no more. Reading goes on about 20 s after
+the move.
+
+**The centre area.** At a start the clock was looked for up to 25 % of the ring
+radius off the centre, later anywhere. Now it is 20 % in both (Jack, Jan 1 2027),
+with 2 % more for the search's own error. Farther out nothing is read, the flash
+neither, and the log says that the picture is off centre.
+
+**A flash without a circle** was not found at a start, because the clock is found
+by what turns. *Fix:* once that search has failed, the flash is looked for where
+the profile has the clock: three in a row, evenly apart (20 ms) and within 25 % of
+the 4 s cycle. The generator's circle modes Off and Bounce are now read from
+their flash.
+
+**Known limits.** A noise reducer or converter that mixes pictures moves flash
+and hand, and gamma after one that mixes moves the flash by about 0.3 ms. The
+hand's angle is taught by the flash, so the hand confirms that the flash repeats
+where it should, not that its first place was right.
+
+Tests: `test_clock_place`, and `timecode` in `test_text_near_clock`.
 
 ## 7. Not yet verified
 

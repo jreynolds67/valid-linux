@@ -260,8 +260,15 @@ endforeach()
 # do not agree. One test per case.
 add_executable(test_text_near_clock tests/test_text_near_clock.cpp)
 target_link_libraries(test_text_near_clock PRIVATE valid_core valid_gen)
-foreach(case appears captions blinks seconds on_disc fade gain_step no_hand flicker disagree processed processed_flash)
+foreach(case appears captions blinks seconds on_disc fade gain_step no_hand flicker disagree processed processed_flash timecode)
   add_test(NAME text_near_clock_${case} COMMAND test_text_near_clock "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles" ${case})
+endforeach()
+
+# A picture off the centre, and a signal with a flash but no circle.
+add_executable(test_clock_place tests/test_clock_place.cpp)
+target_link_libraries(test_clock_place PRIVATE valid_core valid_gen)
+foreach(case small_move small_start far_start far_move no_circle)
+  add_test(NAME clock_place_${case} COMMAND test_clock_place "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles" ${case})
 endforeach()
 
 add_executable(test_live_early_left tests/test_live_early_left.cpp)
