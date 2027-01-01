@@ -827,20 +827,26 @@ the same clip, decoded as `filemode` does:
 The +0.4546 ms elsewhere in these documents is the earlier value.
 
 **VALID's fallback angle** (`event_hand_angle_deg_eccentric`), used only while
-the flash teaches no angle, came from the same altered pictures. Live loop from
-raw pixels decoded with 6.1.1, the clock's interior held still so that there is
-no flash; with the flash the reading is +0.4563 ms:
+the flash teaches no angle, came from the same altered pictures. It is now
+-90.7323 (was -90.7367), at 720p and at 1080p. Live loop from raw pixels decoded
+with 6.1.1; "no flash" means the clock's interior was held still:
 
-| Picture | Fallback -90.7367 (old) | Fallback -90.7323 | Angle learned from the flash |
-|---|---|---|---|
-| 720p reference | +0.5068 ms | +0.4579 ms | -90.7321 |
-| upscaled to 1080p | +0.4414 ms | +0.3925 ms | -90.7380 |
+| Picture | With the flash | Angle learned from it | No flash, -90.7367 (old) | No flash, -90.7323 |
+|---|---|---|---|---|
+| 720p reference | +0.4563 ms | -90.7321 | +0.5068 ms | +0.4579 ms |
+| upscaled to 1080p, bilinear | +0.4563 ms | -90.7310 | +0.5207 ms | +0.4717 ms |
+| upscaled to 1080p, bicubic | +0.4563 ms | -90.7359 | +0.4652 ms | +0.4163 ms |
+| upscaled to 1080p, Lanczos | +0.4563 ms | -90.7380 | +0.4414 ms | +0.3925 ms |
 
-The 720p profile now has -90.7323. The 1080p profile keeps -90.7367: on the only
-1080p version of the clip measured, the new value is further off. The picture
-decides the last hundredth of a degree (0.11 ms): VALID's own generator gives
--90.7466 at 720p and -90.7476 at 1080p. A reading on the fallback is therefore
-not as exact as one on the flash.
+- **The raster does not matter.** VALID's own generator, drawn natively, gives
+  -90.7466 at 720p and -90.7476 at 1080p: 0.001 deg, 0.01 ms.
+- **Sharpening does.** Bicubic and Lanczos scaling overshoot at the hand's edge,
+  which moves the edge that is tracked by up to 0.006 deg. Bilinear does not
+  overshoot and stays within 0.001 deg of the 720p clip.
+- With the flash the reading is the same in every case: the angle is learned
+  from the same picture, so the shift cancels. Without it, a sharpened picture
+  or another drawing of the clock (the generator: 0.015 deg, 0.16 ms) is read
+  that much off.
 
 ## 7. Not yet verified
 

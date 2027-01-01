@@ -115,8 +115,8 @@
     "video_cycle_period_s": 4.004,
     "flash_width_frames": 7.0,
     "flash_depth_ratio": 0.1234,
-    "event_hand_angle_deg_eccentric": -90.7367,
-    "event_hand_angle_note": "Hand angle is raster-independent under uniform scaling, so this is the 720p eccentric-model calibration made before 2027-01-01; the 720p value has since been corrected, this one not, because the clip upscaled to 1080p gives -90.7380 (FINDINGS.md 6.25). Used only when the angle cannot be learned from the flash. Recalibrate from a 1080p capture before setting verified.",
+    "event_hand_angle_deg_eccentric": -90.7323,
+    "event_hand_angle_note": "Hand angle is raster-independent under uniform scaling, so this is the 720p eccentric-model calibration (FINDINGS.md 6.25). Used only when the angle cannot be learned from the flash. Recalibrate from a 1080p capture before setting verified.",
     "polar_band_fraction": [
       0.908,
       0.996
