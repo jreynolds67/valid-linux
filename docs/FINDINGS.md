@@ -826,6 +826,28 @@ the same clip, decoded as `filemode` does:
 
 The +0.4546 ms elsewhere in these documents is the earlier value.
 
+**VALID's fallback angle** (`event_hand_angle_deg_eccentric`), used only while
+the flash teaches no angle, came from the same altered pictures. It is now
+-90.7323 (was -90.7367), at 720p and at 1080p. Live loop from raw pixels decoded
+with 6.1.1; "no flash" means the clock's interior was held still:
+
+| Picture | With the flash | Angle learned from it | No flash, -90.7367 (old) | No flash, -90.7323 |
+|---|---|---|---|---|
+| 720p reference | +0.4563 ms | -90.7321 | +0.5068 ms | +0.4579 ms |
+| upscaled to 1080p, bilinear | +0.4563 ms | -90.7310 | +0.5207 ms | +0.4717 ms |
+| upscaled to 1080p, bicubic | +0.4563 ms | -90.7359 | +0.4652 ms | +0.4163 ms |
+| upscaled to 1080p, Lanczos | +0.4563 ms | -90.7380 | +0.4414 ms | +0.3925 ms |
+
+- **The raster does not matter.** VALID's own generator, drawn natively, gives
+  -90.7466 at 720p and -90.7476 at 1080p: 0.001 deg, 0.01 ms.
+- **Sharpening does.** Bicubic and Lanczos scaling overshoot at the hand's edge,
+  which moves the edge that is tracked by up to 0.006 deg. Bilinear does not
+  overshoot and stays within 0.001 deg of the 720p clip.
+- With the flash the reading is the same in every case: the angle is learned
+  from the same picture, so the shift cancels. Without it, a sharpened picture
+  or another drawing of the clock (the generator: 0.015 deg, 0.16 ms) is read
+  that much off.
+
 ## 6.26 The clock was 23 ms off after a quick restart (2027-01-01)
 
 **What was seen.** VALID was restarted by its installer. The main time server did
