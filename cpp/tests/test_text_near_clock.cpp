@@ -138,19 +138,25 @@ static void gain_step(const std::string& dir) {
 }
 
 // The ring and its hand covered from 30 s on, the flash left: an older signal.
-static void no_hand(const std::string& dir) {
-    std::printf("no hand from 30 s on\n");
-    const auto r = run(dir, 70, [](Picture& p, double t) {
-        if (t < 30) return;
-        for (int y = 180; y < 540; ++y)
-            for (int x = 460; x < 820; ++x) {
-                const double d = std::hypot(x - 639.5, y - 359.5);
-                if (d > 90 && d < 170) p[std::size_t(y) * W + x] = 60;
-            }
+static void hide_hand(Picture& p) {
+    for (int y = 180; y < 540; ++y)
+        for (int x = 460; x < 820; ++x) {
+            const double d = std::hypot(x - 639.5, y - 359.5);
+            if (d > 90 && d < 170) p[std::size_t(y) * W + x] = 60;
+        }
+}
+static void flash_only(const std::string& dir, const std::function<void(Picture&)>& edit) {
+    const auto r = run(dir, 70, [&](Picture& p, double t) {
+        if (t >= 30) hide_hand(p);
+        edit(p);
     });
     CHECK(r.method == "flash");
     CHECK(r.late_locked > 0);
     CHECK(r.worst < 2.0);   // the flash alone, without the hand's averaging
+}
+static void no_hand(const std::string& dir) {
+    std::printf("no hand from 30 s on\n");
+    flash_only(dir, [](Picture&) {});
 }
 
 // As an older card's recording (Old Valid.mov): no hand, a shallow flash, and a
@@ -197,12 +203,60 @@ static void disagree(const std::string& dir) {
     CHECK(r.late_locked == 0);
 }
 
+// What a processor in the chain may do to the picture, from the start on and
+// put on air at 20 s. The clock stays where it is.
+static void curve(Picture& p, const std::function<double(double)>& f) {
+    std::uint8_t lut[256];
+    for (int i = 0; i < 256; ++i) lut[i] = std::uint8_t(std::clamp(f((i - 16) / 219.0) * 219 + 16.5, 0.0, 255.0));
+    for (auto& v : p) v = lut[v];
+}
+// Each pixel moved away from the mean of the 5 x 5 round it (amount > 0:
+// sharper, with the edges overshooting; -1: that mean).
+static void sharpen(Picture& p, double amount) {
+    const Picture was = p;
+    for (int y = 170; y < 550; ++y)
+        for (int x = 450; x < 830; ++x) {
+            int sum = 0;
+            for (int j = -2; j <= 2; ++j)
+                for (int i = -2; i <= 2; ++i) sum += was[std::size_t(y + j) * W + x + i];
+            const double v = was[std::size_t(y) * W + x];
+            p[std::size_t(y) * W + x] = std::uint8_t(std::clamp(v + amount * (v - sum / 25.0) + 0.5, 0.0, 255.0));
+        }
+}
+static std::function<void(Picture&)> with_gamma(double g) {
+    return [g](Picture& p) { curve(p, [g](double v) { return v <= 0 ? v : std::pow(v, g); }); };
+}
+static void processed(const std::string& dir) {
+    const struct { const char* name; double at; std::function<void(Picture&)> edit; } all[] = {
+        {"gamma 0.5", 20, with_gamma(0.5)}, {"gamma 2", 20, with_gamma(2.0)}, {"gamma 2", 0, with_gamma(2.0)},
+        {"sharper", 20, [](Picture& p) { sharpen(p, 3); }}, {"softer", 20, [](Picture& p) { sharpen(p, -1); }},
+        {"half the contrast, black raised", 20, [](Picture& p) { curve(p, [](double v) { return 0.2 + 0.5 * v; }); }},
+        {"black crushed, white clipped", 20, [](Picture& p) { curve(p, [](double v) { return std::clamp(1.4 * v - 0.2, 0.0, 1.0); }); }},
+    };
+    for (const auto& c : all) {
+        std::printf("%s from %.0f s on\n", c.name, c.at);
+        steady(run(dir, 36, [&](Picture& p, double t) { if (t >= c.at) c.edit(p); }));
+    }
+}
+// The same with the flash alone.
+static void processed_flash(const std::string& dir) {
+    std::printf("no hand from 30 s on, gamma 0.5\n");
+    flash_only(dir, with_gamma(0.5));
+    std::printf("no hand from 30 s on, gamma 2\n");
+    flash_only(dir, with_gamma(2.0));
+    std::printf("no hand from 30 s on, sharper\n");
+    flash_only(dir, [](Picture& p) { sharpen(p, 3); });
+    std::printf("no hand from 30 s on, softer\n");
+    flash_only(dir, [](Picture& p) { sharpen(p, -1); });
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) return 2;
     const std::string only = argc > 2 ? argv[2] : "";
     const struct { const char* name; void (*run)(const std::string&); } cases[] = {
         {"appears", appears}, {"captions", captions}, {"blinks", blinks}, {"seconds", seconds}, {"on_disc", on_disc},
         {"fade", fade}, {"gain_step", gain_step}, {"no_hand", no_hand}, {"flicker", flicker}, {"disagree", disagree},
+        {"processed", processed}, {"processed_flash", processed_flash},
     };
     int ran = 0;
     for (const auto& c : cases)

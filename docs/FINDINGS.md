@@ -928,6 +928,20 @@ brightness that differs by 0.0018 of the ratio on every other picture. That was
 taken for a change beside each flash. Two pictures are now taken together when
 a flash's surroundings are checked. The case `flicker` has such a signal and
 fails on the first version.
+Read again with the fix: 85 readings, 81 LOCKED, each within 0.0001 ms of the
+version before this work; no reading of any recording changed its status.
+
+One line of the first version moved a compressed 1080p recording by up to
+0.0053 ms: a flash timed again without its damaged strips took its level from
+the pictures just round it, not from the whole window. No test needed that, and
+with the line as it was the recording reads exactly as before, so it was put back.
+
+**Processing in the chain.** Gamma 0.5 to 2, sharpening, softening, half the
+contrast with raised black, and crushed black with clipped white leave readings
+and LOCKED as they were, with a hand (`processed`) and with the flash alone
+(`processed_flash`). A picture in which nothing moves round the clock from the
+start gives no readings at all, before this work too: the clock is found by its
+movement.
 
 ## 7. Not yet verified
 

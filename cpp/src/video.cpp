@@ -681,7 +681,7 @@ double flash_vertex(const FlashEvent& e, std::span<const float> strips) {
     // The centroid of the rest, as detect_flashes takes it.
     std::vector<double> rest(frames);
     level.clear();
-    for (std::size_t i = from; i < to; ++i) {
+    for (std::size_t i = 0; i < frames; ++i) {
         for (std::size_t s = 0; s < S; ++s)
             if (keep[s]) rest[i] += strips[i * S + s];
         if (std::isfinite(rest[i])) level.push_back(rest[i]);
