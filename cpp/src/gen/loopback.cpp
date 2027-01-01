@@ -220,7 +220,7 @@ LoopbackSource::LoopbackSource(const GeneratorConfig& cfg, LoopbackOptions opt)
     last_built_ = active_;
     if (!opt_.utc_now) opt_.utc_now = utc::system_ns;
     if (!opt_.utc_quality) opt_.utc_quality = [] { return utc::Quality{}; };
-    qr_ = std::make_unique<QrBeacon>(active_->gen.format(), cfg.lead_in_frames);
+    qr_ = std::make_unique<QrBeacon>(active_->gen.format(), cfg.lead_in_frames, opt_.qr_device_id.value_or(qr_host_device_id()));
     utc_frame0_ = opt_.utc_now();
     const auto qb = qr_->box();
     qr_box_ = {qb.x0, qb.x0 + qb.size, qb.y0, qb.y0 + qb.size};

@@ -70,6 +70,12 @@ int main(int argc, char** argv) {
         network = std::string("\"network\":{\"ptp\":") + bad + "},";
         CHECK(refused(sim));
     }
+    for (const char* bad : {"0", "-1"}) {
+        network = std::string("\"network\":{\"latency_alert_ms\":") + bad + "},";
+        CHECK(refused(sim));
+    }
+    network = R"("network":{"latency_alert_ms":0.5},)";
+    CHECK(config(sim).latency_alert_ms == 0.5);
     for (const char* bad : {R"({"limit_us":-1})", R"({"learn":1})", R"({"window_s":0})", "7"}) {
         network = std::string("\"network\":{\"stamp_check\":") + bad + "},";
         CHECK(refused(sim));
@@ -167,6 +173,7 @@ int main(int argc, char** argv) {
                         row.number("latency_ms").value_or(NAN), row.number("content_ms").value_or(NAN), o->number("late").value_or(-1), o->number("reopens").value_or(-1));
             CHECK(locked == (n == 1 ? 16 : 8) && right == locked);
             CHECK(std::abs(row.number("latency_ms").value_or(1e9)) < 3.0 && std::abs(row.number("content_ms").value_or(1e9)) < 0.01);
+            CHECK(row.find("latency_alert")->is_null());
             CHECK(o->number("late") == 0.0 && o->number("reopens") == 0.0 && o->find("error")->is_null());
             CHECK(s.find("network")->number("sound_lost") == 0.0);
             CHECK(s.find("network")->find("sound_refused")->is_null() && s.find("network")->number("stamp_moves") == 0.0 && s.find("network")->string("stamped_by") == "simulated");

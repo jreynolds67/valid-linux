@@ -174,6 +174,7 @@ The rest, with their defaults:
 | `clock.interval_s`, `clock.max_delay_ms` | 64, 250 | How often they are asked (every 5 s at first), and the slowest answer that is used. A server that says it is asked too often is left alone for 64 s or more, and the fallback stands in. |
 | `network.ptp.device` | none | The network card whose PTP clock UTC is taken from, ahead of the time servers. So far only `"sim"`, a simulated one. |
 | `network.ptp.poll_s`, `window_s`, `lock_ns`, `silent_s`, `steady_s`, `hold_ppm` | 0.25, 30, 1000, 5, 2, 1 | Limits for trusting the card's clock (`cpp/include/valid/ptp.hpp`). Provisional: not tried on a card yet. |
+| `network.latency_alert_ms` | 2 | Errors of Latency beyond this raise the alert on the page. Provisional: not tried on a card yet. |
 | `network.stamp_check.limit_us` | 0 | A move of the packets' timestamps by more than this is said in the log. 0: learned from how steady they are at first. |
 | `network.stamp_check.window_s`, `learn`, `times`, `least_card_us`, `least_us` | 1, 10, 4, 25, 500 | How that is learned (`cpp/include/valid/net/stamp_check.hpp`). Provisional too. |
 | `clock.timecode_jam_time` | "00:00" | Local time of day, `"HH:MM"`, at which the generator's timecode is set to the exact time; use that of the house timecode. One saved on the page (Settings › Clock) wins. |
@@ -343,6 +344,23 @@ the time servers otherwise. When PTP is lost, VALID goes on from it with a
 growing margin of error until the time servers are the better source. `clock` in
 the status says which is in use (`from`: `ptp`, `ptp_held`, `ntp` or `os`), and
 the log says when it changes. So far this runs on a simulated PTP clock only.
+
+**Latency alert.** The (n/5) score goes by what the clocks say of themselves, so
+it can be 5/5 while Latency is wrong. When VALID knows of a fault, a red banner
+says so and Latency turns amber (`video_timing.inputs[].latency_alert` in the
+status, and an event in the log). The score does not change. It is raised when:
+
+- PTP and the time server are further apart than the server's own possible
+  error explains. A server on the local network shows errors of a few ms, one on
+  the internet only larger ones. One that shares its clock with the grandmaster
+  shows none;
+- the grandmaster gives another difference between PTP time and UTC than 37 s;
+- the card's arrival times are missing, impossible, or have shifted;
+- the picture seems to arrive more than 2 ms before it was sent.
+
+It needs a source whose QR code carries a time. For VALID's own generator the
+clock faults are left out, since both ends are off by the same. A source whose
+own clock is wrong is only noticed in the last case.
 
 **Packets.** A sound packet does not say how many channels it has. The input
 takes that from the sender's SDP, checks it against the packets' sizes and

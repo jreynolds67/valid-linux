@@ -345,6 +345,8 @@ Config load_config(const std::string& path) {
             if (!(*to > 0)) throw std::runtime_error(where + "." + key + " must be a number > 0");
         }
     }
+    c.latency_alert_ms = network ? network->number("latency_alert_ms").value_or(c.latency_alert_ms) : c.latency_alert_ms;
+    if (!(c.latency_alert_ms > 0)) throw std::runtime_error(path + ": network.latency_alert_ms must be a number > 0");
     net::StampSettings stamp_check;
     if (const auto* k = network ? network->find("stamp_check") : nullptr) {
         const std::string where = path + ": network.stamp_check";
@@ -683,6 +685,9 @@ struct Lane : Reading {
     st2110::Status ip_now;
     std::string ip_why;
     std::string sound_refused;     // the last reason said
+    bool no_stamps_said = false;
+    latency::Alert latency_alert;
+    double alert_due_s = 0;
     int ip_channels = 0;
     std::chrono::steady_clock::time_point last_unit;
     std::deque<double> analysis_errors;
@@ -1380,6 +1385,8 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
             }
             in.add("latency_ms", latency, 2).add("n", n).add("our_score", utc::score(ours))
                 .add("clocks_disagree", clocks_disagree);
+            if (l.latency_alert.text().empty()) in.add_null("latency_alert");
+            else in.add("latency_alert", l.latency_alert.text());
             if (quality) in.add("quality", *quality);
             else in.add_null("quality");
             if (p) in.add("source_score", utc::score(qrmon::source_quality(*p, ours)));
@@ -1471,8 +1478,6 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         l.ip_channels = ci < cfg.inputs.size() && cfg.inputs[ci].type == "st2110" ? cfg.inputs[ci].net_channels : 0;
         l.ip_now = read_ip(l);
         if (l.ip_now.input == st2110::InputKind::Ip) lane_event(l, 0.0, "2110 input: " + l.ip_now.text);
-        if (const auto* n = dynamic_cast<const net::NetSource*>(l.src); n && (n->stamps() == net::Stamps::Software || n->stamps() == net::Stamps::Unknown))
-            lane_event(l, 0.0, "the network card does not stamp the packets' arrival: Latency is less exact");
     }
     std::vector<const source::Source*> ip_cards;
     for (const auto& l : lanes)
@@ -1482,10 +1487,47 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         const auto* n = dynamic_cast<const net::NetSource*>(l.src);
         if (!n) return;
         for (const auto& e : n->take_events()) lane_event(l, t, e);
+        // A card's port knows once the first packets are in.
+        if (!l.no_stamps_said && n->stamps() == net::Stamps::Software) {
+            lane_event(l, t, "the network card does not stamp the packets' arrival: Latency is less exact");
+            l.no_stamps_said = true;
+        }
         auto why = n->sound_refused();
         if (why == l.sound_refused) return;
         lane_event(l, t, why.empty() ? std::string("the sound that comes is used") : "the sound that comes is not used: " + why);
         l.sound_refused = std::move(why);
+    };
+    // What speaks against the input's Latency (valid/latency_alert.hpp). Only where
+    // there is one to speak of: a source whose code carries a time.
+    auto check_latency = [&](Lane& l, double t) {
+        const double now = static_cast<double>(utc::system_ns()) * 1e-9;
+        if (now < l.alert_due_s) return;
+        l.alert_due_s = now + 0.25;
+        std::string kind, text;
+        const auto now_utc = utc_of(l, t);
+        const auto* p = l.qr->primary();
+        if (!l.stalled && !l.ended && l.other_raster.empty() && p && p->time_usable() && now_utc) {
+            if (const auto* n = dynamic_cast<const net::NetSource*>(l.src))
+                text = latency::arrival_fault({n->stamps(), n->stamps_unusable_s(), 1e-3 * n->stamps_moved_us()}, cfg.latency_alert_ms);
+            if (!text.empty()) kind = "arrival";
+            // Our own generator's time is off by the same: its Latency is not.
+            if (const auto* card = clock.card(); text.empty() && card && !qrmon::is_ours(*p)) {
+                const auto state = card->state();
+                text = latency::clock_fault(clock.status(), &state, cfg.latency_alert_ms);
+                if (!text.empty()) kind = "clock";
+            }
+            if (text.empty())
+                if (const auto ms = l.qr->timing(*p, *now_utc).video_ms; ms && *ms < -kLatencySlackMs) {
+                    char b[160];
+                    std::snprintf(b, sizeof b, "The picture seems to arrive %.1f ms before it was sent, so the source's clock or VALID's is wrong.", -*ms);
+                    text = b;
+                    kind = "early";
+                }
+        }
+        const bool had = !l.latency_alert.text().empty();
+        if (!l.latency_alert.update(kind, text, now)) return;
+        if (const auto& said = l.latency_alert.text(); !said.empty()) lane_event(l, t, "Latency can't be trusted: " + said);
+        else if (had) lane_event(l, t, "the Latency alert is over");
     };
     auto check_ip = [&](Lane& l, double t) {
         const auto r = ip_poller.take(l.src);
@@ -1913,6 +1955,7 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         check_clock(first.stream_t);
         check_ip(l, l.stream_t);
         check_sound(l, l.stream_t);
+        check_latency(l, l.stream_t);
         apply_controls();
         self_calibrate(l);
         timers(l, drain(l, done));

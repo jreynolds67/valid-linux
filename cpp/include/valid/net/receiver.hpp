@@ -213,6 +213,9 @@ public:
     std::string sound_refused() const;
     Stamps stamps() const { return port_->stamps(); }
     long long stamps_replaced() const;
+    // For how long no picture came with an arrival time of the card's that can be.
+    double stamps_unusable_s() const;
+    double stamps_moved_us() const;                 // see StampCheck
     std::vector<std::string> take_events() const;   // of StampCheck
     source::Source* simulated() const { return port_->simulated(); }
 
@@ -223,12 +226,14 @@ private:
     std::int64_t asked_ptp_ns_ = 0;
     bool by_ptp_ = false;                // UTC is
     long long card_steps_ = 0;
+    std::int64_t unusable_from_ns_ = 0;  // 0: the last picture's arrival time was the card's
     mutable std::mutex m_;               // what is below
     profile::InputFormat fmt_;
     Counts counts_;
     std::optional<Paths> paths_;
     std::string sound_refused_;
     long long stamps_replaced_ = 0;
+    double stamps_unusable_s_ = 0, stamps_moved_us_ = 0;
     mutable std::vector<std::string> events_;
     transport::Reading transport_;
 };

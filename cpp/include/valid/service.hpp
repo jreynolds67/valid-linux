@@ -105,6 +105,7 @@
 #include "valid/playout/generator_output.hpp"
 #include "valid/genpanel.hpp"
 #include "valid/live.hpp"
+#include "valid/latency_alert.hpp"
 #include "valid/net/stamp_check.hpp"
 #include "valid/net/route.hpp"
 #include "valid/net/settings.hpp"
@@ -181,6 +182,7 @@ struct Config {
     utc::ClockConfig clock;
     // "network.ptp": the network card's clock (valid/ptp.hpp); empty device: none.
     std::string ptp_device;
+    double latency_alert_ms = latency::kAlertMs;   // "network.latency_alert_ms" (valid/latency_alert.hpp)
     ptp::Settings ptp;
     int timecode_jam_min = 0;   // timecode::set_process_jam at the start
 
