@@ -528,7 +528,8 @@ Config load_config(const std::string& path) {
     return c;
 }
 
-std::unique_ptr<source::Source> open_source(const InputConfig& in, const std::atomic<bool>* stop) {
+std::unique_ptr<source::Source> open_source(const InputConfig& in, const std::atomic<bool>* stop,
+                                            const std::function<void(int, int)>& drawn) {
     if (in.type == "file") {
         source::FileOptions o;
         o.path = in.path;
@@ -552,6 +553,7 @@ std::unique_ptr<source::Source> open_source(const InputConfig& in, const std::at
     }
     if (in.type == "generator" || in.type == "st2110") {
         gen::LoopbackOptions o;
+        o.drawn = drawn;
         o.realtime = in.realtime;
         o.max_frames = in.generator_max_frames;
         o.stop = stop;
@@ -575,10 +577,11 @@ std::unique_ptr<source::Source> open_source(const Config& cfg, const std::atomic
     return open_source(cfg.inputs.front(), stop);
 }
 
-std::unique_ptr<playout::GeneratorOutput> open_output(const Config& cfg) {
+std::unique_ptr<playout::GeneratorOutput> open_output(const Config& cfg, const std::function<void(int, int)>& drawn) {
     timecode::set_process_jam(cfg.timecode_jam_min);
     if (!cfg.output_enabled) return nullptr;
     playout::PlayoutOptions o;
+    o.drawn = drawn;
     o.preroll_frames = cfg.output_preroll_frames;
     o.utc_now = [] { return utc::process_clock().now_ns(); };
     o.utc_quality = [] { return utc::quality(utc::process_clock().status()); };
@@ -1646,7 +1649,15 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         }
         if (const auto log_error = log.error(); log_error.empty()) o.add_null("log_error");
         else o.add("log_error", log_error);
-        if (with_events && boot && l.self_cal) {   // the booting screen, from what this status shows anyway
+        // The booting screen stays until there is a picture to show; an input
+        // with none (stalled) shows the page, which says so.
+        const bool waiting = with_events && boot && l.frames == 0 && !l.stalled && !l.ended;
+        if (waiting) {
+            boot->say(multi ? "Waiting for input " + std::to_string(l.index + 1) + "'s picture" : "Waiting for the picture");
+            o.add("booting", "Waiting for the picture");
+            if (!l.self_cal) o.add_raw("boot", boot->json());
+        }
+        if (with_events && boot && l.self_cal) {   // from what this status shows anyway
             boot::Reader r;
             r.picture = l.frames > 0;
             r.clock = s.geometry.has_value();

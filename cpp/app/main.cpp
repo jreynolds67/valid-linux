@@ -136,6 +136,7 @@ int cmd_run(int argc, char** argv) {
     for (const auto& in : cfg.inputs)   // one with its own generator renders that first
         boot.plan("input " + std::to_string(in.index + 1), in.type == "generator" || (in.type == "st2110" && in.net_device == "sim") ? 3 : 0.5);
     if (cfg.inputs.front().type == "generator" && cfg.mode != "GLASS") boot::plan_calibration(boot);
+    else boot.plan(std::string(boot::kPicture), 0.5);
     // Until the service runs: for pages opened from now on, and for those
     // already open.
     auto show = [&](const char* key, const std::string& text) {
@@ -147,6 +148,17 @@ int cmd_run(int argc, char** argv) {
         web->publish("status", st.str());
     };
     bool booting = true;   // over at the first error: the page shows that instead
+    // A built-in generator draws its pictures: the longest part of the start.
+    const auto drawing = [&](const std::string& key) {
+        return [&boot, &show, &booting, key, shown = 0](int done, int of) mutable {
+            if (!booting || done * 20 / of <= shown) return;   // 20 steps
+            shown = done * 20 / of;
+            boot.at(key, double(done) / of);
+            const auto text = "Drawing the generator's pictures, " + std::to_string(shown * 5 / 25 * 25) + "% done";
+            if (shown >= 5) boot.say(text);
+            show("booting", text);
+        };
+    };
     const auto starting = [&](const std::string& what) {
         if (!booting) return;
         boot.say(what);
@@ -200,9 +212,9 @@ int cmd_run(int argc, char** argv) {
     // the inputs, so capture stops first.
     std::unique_ptr<playout::GeneratorOutput> output;
     boot.at("network");
-    if (cfg.output_enabled) starting("Starting the generator output");
+    if (cfg.output_enabled) starting("Drawing the generator's pictures");
     try {
-        output = service::open_output(cfg);
+        output = service::open_output(cfg, drawing("output"));
     } catch (const std::exception& e) {
         return leave(e.what());
     }
@@ -217,9 +229,10 @@ int cmd_run(int argc, char** argv) {
                 srcs.clear();
                 for (const auto& in : cfg.inputs) {
                     const std::string name = "input " + std::to_string(in.index + 1);
-                    starting(in.type == "generator" ? "Drawing the generator's picture" : "Opening " + name);
+                    const bool draws = in.type == "generator" || (in.type == "st2110" && in.net_device == "sim");
+                    starting(draws ? "Drawing the generator's pictures" : "Opening " + name);
                     try {
-                        srcs.push_back(service::open_source(in, &g_stop));
+                        srcs.push_back(service::open_source(in, &g_stop, drawing(name)));
                     } catch (const std::exception& e) {
                         if (cfg.inputs.size() < 2) throw;
                         throw std::runtime_error(name + ": " + e.what());

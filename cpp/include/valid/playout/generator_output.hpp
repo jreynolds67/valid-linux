@@ -60,6 +60,9 @@ struct PlayoutOptions {
     std::function<bool()> ptp_good;
     // Local time less UTC, for the timecode; default timecode::local_offset_s.
     std::function<std::int64_t(std::int64_t)> local_offset_s;
+    // Called while the first pictures are drawn, by one thread at a time: how
+    // many of how many are done. For display only.
+    std::function<void(int, int)> drawn;
 };
 
 class GeneratorOutput : public gen::LiveGenerator {
@@ -110,7 +113,8 @@ public:
     struct Program;
     // `prev`: the program before it, for a change while on air: drawn in the
     // background, and only what differs.
-    static std::shared_ptr<Program> build(const gen::GeneratorConfig& cfg, const std::shared_ptr<const Program>& prev = nullptr);
+    static std::shared_ptr<Program> build(const gen::GeneratorConfig& cfg, const std::shared_ptr<const Program>& prev = nullptr,
+                                          const std::function<void(int, int)>& drawn = {});
     // The two use one set of clock pictures (for the tests).
     static bool share_pictures(const Program& a, const Program& b);
     // v210 bytes of stream frame k as the program plays it.
