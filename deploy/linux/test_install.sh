@@ -11,6 +11,10 @@ binary=${1:-$repo/build/cpp/valid}
 config=$repo/config/valid.st2110-loop.example.json
 page=http://127.0.0.1:8080/api/status
 [ ! -e /opt/valid ] || { echo "VALID is installed here: not touching it"; exit 1; }
+# It removes the service's user at the end: never on a PC where that is somebody's account.
+for name in valid valid-service; do
+    ! id "$name" >/dev/null 2>&1 || { echo "this PC has an account '$name': not touching it"; exit 1; }
+done
 work=$(mktemp -d)
 
 fail() { echo "FAIL: $*"; journalctl -u valid.service -n 40 --no-pager || true; exit 1; }
@@ -96,5 +100,17 @@ cmp -s /opt/valid/config/valid.json.previous "$config" || fail "the configuratio
 [ "$(systemctl is-enabled suspend.target || true)" != masked ] || fail "--remove left suspend off"
 rm -rf /opt/valid /etc/systemd/system/valid.service.d
 userdel valid
+
+# Where a person signs in as `valid`, VALID runs under another user.
+useradd --create-home --groups sudo valid
+"$here/install.sh" --binary "$binary" --config "$config"
+[ "$(ps -o user:20= -p "$(main_pid)" | tr -d ' ')" = valid-service ] || fail "runs as the person's account"
+[ "$(stat -c %U /opt/valid/config/valid.json)" = valid-service ] || fail "the configuration is not the service's"
+readings "beside an account called valid"
+"$here/install.sh" --remove
+id valid >/dev/null && [ -d /home/valid ] || fail "--remove touched the person's account"
+rm -rf /opt/valid
+userdel valid-service
+userdel --remove valid 2>/dev/null
 systemctl daemon-reload
 echo PASS
