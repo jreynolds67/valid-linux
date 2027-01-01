@@ -1248,7 +1248,7 @@ function draw(s) {
     if (v.latency_alert) why.set(v.latency_alert, [...(why.get(v.latency_alert) || []), v.input]);
   $("b-latency").replaceChildren(...[...why].map(([text, on]) => {
     const line = document.createElement("div");
-    line.textContent = `Input${on.length > 1 ? "s" : ""} ${on.join(" and ")}: Latency can’t be trusted. ${text}`;
+    line.textContent = `Input${on.length > 1 ? "s" : ""} ${on.join(" and ")}: Latency unreliable. ${text}`;
     return line;
   }));
   $("b-latency").classList.toggle("show", why.size > 0);
@@ -1529,7 +1529,7 @@ function videoTiming(s) {
     const lm = /^(\S+)(?: (.*))?$/.exec(lt || "");
     const lines = [];
     if (v) {
-      if (v.latency_alert) lines.push(`Can’t be trusted: ${v.latency_alert}`);
+      if (v.latency_alert) lines.push(`Unreliable: ${v.latency_alert}`);
       if (v.clocks_disagree) lines.push(`The two clocks disagree: the picture seems to arrive ${(-v.latency_ms).toFixed(1)} ms before it was sent`);
       else if (v.latency_ms <= -0.5) lines.push(`Shown as 0: the picture seems to arrive ${(-v.latency_ms).toFixed(2)} ms before it was sent, a small timing error`);
       lines.push(v.latency_ms != null ? `${Math.max(0, v.latency_ms).toFixed(2)} ms over the last ${v.n} cycles` : v.picture_format ? "No reading: the picture is not in this input's format" : "No reading: needs a QR code with a usable time");

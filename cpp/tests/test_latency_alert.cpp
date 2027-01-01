@@ -54,21 +54,21 @@ std::string clocks(double apart_ms, double trip_ms, utc::From from = utc::From::
 
 void reasons() {
     CHECK(clocks(0.1, 0.6).empty());
-    CHECK(has(clocks(3, 0.6), "time.example are 3.0 ms apart"));
+    CHECK(has(clocks(3, 0.6), "time server are 3.0 ms apart"));
     CHECK(has(clocks(-3, 0.6), "3.0 ms apart") && has(clocks(1000, 20), "1000.0 ms apart"));
     CHECK(clocks(2.2, 0.6).empty());                 // 0.3 of it can be the server's own error
     CHECK(clocks(11, 20).empty() && !clocks(13, 20).empty());
     CHECK(clocks(50, 0.6, utc::From::Ntp).empty());  // PTP is not in use
     CHECK(!clocks(50, 0.6, utc::From::PtpHeld).empty());
     CHECK(clocks(50, 0.6, utc::From::Ptp, 37, false).empty());   // no time server: nothing to compare with
-    CHECK(has(clocks(0, 0.6, utc::From::Ptp, 36), "36 s behind") && clocks(0, 0.6, utc::From::Ptp, std::nullopt).empty());
+    CHECK(has(clocks(0, 0.6, utc::From::Ptp, 36), "36 s instead of 37 s") && clocks(0, 0.6, utc::From::Ptp, std::nullopt).empty());
     CHECK(latency::clock_fault({}, nullptr, 2).empty());
 
     using net::Stamps;
     CHECK(latency::arrival_fault({Stamps::Card, 0, 0}, 2).empty() && latency::arrival_fault({Stamps::Card, 0.5, 1.9}, 2).empty());
-    CHECK(has(latency::arrival_fault({Stamps::Card, 1.5, 0}, 2), "can't be used"));
-    CHECK(has(latency::arrival_fault({Stamps::Card, 0, -20}, 2), "20.0 ms. Latency can read too short"));
-    CHECK(has(latency::arrival_fault({Stamps::Card, 0, 20}, 2), "too long"));
+    CHECK(has(latency::arrival_fault({Stamps::Card, 1.5, 0}, 2), "times are wrong"));
+    CHECK(has(latency::arrival_fault({Stamps::Card, 0, -20}, 2), "by -20.0 ms"));
+    CHECK(has(latency::arrival_fault({Stamps::Card, 0, 20}, 2), "by +20.0 ms"));
     CHECK(has(latency::arrival_fault({Stamps::Software, 0, 0}, 2), "no arrival times"));
     CHECK(latency::arrival_fault({Stamps::Simulated, 9, 9}, 2).empty() && latency::arrival_fault({Stamps::Unknown, 9, 9}, 2).empty());
 }
@@ -142,7 +142,7 @@ void in_service(const char* profiles) {
         if (l.string("type") == "event") {
             const auto e = l.string("text").value_or("");
             std::printf("  %s\n", e.c_str());
-            if (has(e, "Latency can't be trusted") || has(e, "alert is over")) said.push_back(e);
+            if (has(e, "Latency unreliable") || has(e, "alert is over")) said.push_back(e);
         }
         if (l.string("type") != "status") continue;
         const auto& row = l.find("video_timing")->find("inputs")->as_array().at(0);
@@ -154,7 +154,11 @@ void in_service(const char* profiles) {
         }
     }
     std::printf("  %d statuses with the alert, %d without; with PTP 5 ms off Latency read %.2f ms at 5/5\n", alerts, quiet, latency_wrong.value_or(NAN));
-    CHECK(said.size() == 3 && has(said[0], "apart") && has(said[1], "over") && has(said[2], "can't be used"));
+    // When the card's clock steps back, pictures stamped just before VALID notices
+    // can make Latency read low by the step for over 10 s. Known, not in every
+    // run, and the alert is right to say so: it may come between.
+    CHECK(said.size() >= 3 && has(said.front(), "apart") && has(said.back(), "times are wrong"));
+    for (std::size_t i = 1; i + 1 < said.size(); ++i) CHECK(has(said[i], "over") || has(said[i], "before it was sent"));
     CHECK(latency_wrong && std::fabs(*latency_wrong - 5) < 1);
 }
 

@@ -1519,14 +1519,14 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
             if (text.empty())
                 if (const auto ms = l.qr->timing(*p, *now_utc).video_ms; ms && *ms < -kLatencySlackMs) {
                     char b[160];
-                    std::snprintf(b, sizeof b, "The picture seems to arrive %.1f ms before it was sent, so the source's clock or VALID's is wrong.", -*ms);
+                    std::snprintf(b, sizeof b, "The picture arrives %.1f ms before it was sent.", -*ms);
                     text = b;
                     kind = "early";
                 }
         }
         const bool had = !l.latency_alert.text().empty();
         if (!l.latency_alert.update(kind, text, now)) return;
-        if (const auto& said = l.latency_alert.text(); !said.empty()) lane_event(l, t, "Latency can't be trusted: " + said);
+        if (const auto& said = l.latency_alert.text(); !said.empty()) lane_event(l, t, "Latency unreliable: " + said);
         else if (had) lane_event(l, t, "the Latency alert is over");
     };
     auto check_ip = [&](Lane& l, double t) {
