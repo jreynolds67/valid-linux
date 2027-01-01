@@ -124,6 +124,12 @@ Relative paths in the configuration are relative to `/opt/valid/config`, so
 the examples. To try it without a card:
 `--config config/valid.st2110-loop.example.json`.
 
+Only one `valid run` can run at a time on a PC, whoever starts it. While the
+service runs, one started by hand says so and exits with code 3; the service is
+not affected. To run one by hand, `sudo systemctl stop valid` first and
+`sudo systemctl start valid` afterwards. A service started while the other copy
+still runs tries again every 5 s, and takes over once that copy ends.
+
 | | |
 |---|---|
 | Stop it on purpose (until the next boot) | `sudo systemctl stop valid` |
