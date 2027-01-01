@@ -14,8 +14,9 @@
 //   av 40    ...with the jump inside the gap that marks the event in the sound
 //   dip N    av, and 0.6 s after the cut, before the first flash, the middle of
 //            the picture is 7 % darker for a few frames: not the clock's flash
-//   move     the picture moved 60 px right and down (a DVE): the clock must
-//            be found again where it now is
+//   move     the picture moved 14 px right and down, 15 % of the ring radius:
+//            the clock must be found again where it now is (farther out it
+//            is not read: test_clock_place)
 // After every cut, a LOCKED reading must be the truth (within 0.05 ms),
 // and every channel must give a LOCKED reading on the truth from after the
 // cut within a deadline.
@@ -102,7 +103,7 @@ static void run(const std::string& dir, const Case& k) {
                 p = frames.front().data();
                 if (k.mode == "move") {
                     std::fill(shown.begin(), shown.end(), 16);
-                    for (int y = 60; y < H; ++y) std::memcpy(shown.data() + static_cast<std::size_t>(y) * W + 60, p + static_cast<std::size_t>(y - 60) * W, W - 60);
+                    for (int y = 14; y < H; ++y) std::memcpy(shown.data() + static_cast<std::size_t>(y) * W + 14, p + static_cast<std::size_t>(y - 14) * W, W - 14);
                     p = shown.data();
                 }
             }
