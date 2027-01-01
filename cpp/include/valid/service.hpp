@@ -100,6 +100,7 @@
 // calibration store has an entry for this mode, format and source class.
 #pragma once
 
+#include "valid/boot.hpp"
 #include "valid/calibration.hpp"
 #include "valid/playout/generator_output.hpp"
 #include "valid/genpanel.hpp"
@@ -232,9 +233,11 @@ struct Summary {
 // `srcs` are the configured inputs, in order (one per cfg.inputs entry).
 // With more than one, every log line from an input carries "input" (1-based)
 // and its events say which input; the run ends when every input has ended.
+// `boot`, when given, is the page's booting screen, moved on while the
+// built-in generator calibrates itself.
 Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const std::vector<std::ostream*>& out,
             const std::atomic<bool>& stop, web::Server* web = nullptr,
-            const playout::GeneratorOutput* output = nullptr);
+            const playout::GeneratorOutput* output = nullptr, boot::Progress* boot = nullptr);
 Summary run(const Config& cfg, source::Source& src, const std::vector<std::ostream*>& out,
             const std::atomic<bool>& stop, web::Server* web = nullptr,
             const playout::GeneratorOutput* output = nullptr);

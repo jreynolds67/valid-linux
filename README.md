@@ -465,7 +465,8 @@ includes the capture path's own A/V offset until that is calibrated. The
 built-in generator calibrates itself at start: its offsets go to 0, the
 reader measures three locked cycles of the live stream, and their median is
 the path's K_cal (about 20 s). Until then the page shows "VALID system is
-booting" and offset/tone changes are refused (HTTP 409); the configured
+booting", with a bar that moves as each part of the start is done and the last
+few lines of what happened, and offset/tone changes are refused (HTTP 409); the configured
 offsets go back on air afterwards.
 
 **Live preview.** The picture the analyzer is measuring (4:2:0 color, 1280 px

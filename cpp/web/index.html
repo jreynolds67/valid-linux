@@ -561,9 +561,20 @@
           display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .8em;
           font: 600 28px system-ui, -apple-system, sans-serif; letter-spacing: .02em; }
   #boot[hidden] { display: none; }
-  #boot .sub { font-size: 15px; font-weight: 400; font-variant-numeric: tabular-nums; color: #8b949e; }
+  #boot.ready { opacity: 0; transition: opacity .3s .35s; }   /* the full bar, then the page */
+  /* The dots take no room, so that the heading stays where it is. */
+  #boot .dots { position: absolute; }
   #boot .dots::after { content: ""; animation: boot-dots 1.5s steps(4) infinite; }
   @keyframes boot-dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
+  #boot-bar { width: min(440px, 80vw); height: 8px; box-sizing: border-box; margin-top: .2em; overflow: hidden;
+              border: 1px solid rgba(255,255,255,.25); border-radius: 4px; background: #06080c; }
+  #boot-fill { width: 0; height: 100%; background: #e6edf3; transition: width .4s ease-out; }
+  /* Always the height of its lines: nothing above it moves as they come. */
+  #boot-log { width: min(440px, 80vw); height: 7.5em; margin: 0; padding: 0; list-style: none; overflow: hidden;
+              font-size: 13px; font-weight: 400; line-height: 1.5em; letter-spacing: 0; color: #8b949e; }
+  #boot-log li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #boot-log li:last-child { color: #e6edf3; }
+  #boot-log .when { margin-right: .9em; font-variant-numeric: tabular-nums; }
   /* ==== One look for the whole page (Jack, Dec 17) ====
      Settings and the controls take the analyzer panels' style: near-black
      panel, thin light border, 4 px corners, white text, headings in small
@@ -630,7 +641,9 @@
 </style>
 </head>
 <body>
-<div id="boot"><div>VALID system is booting<span class="dots"></span></div><div class="sub" id="boot-sub">Connecting</div></div>
+<div id="boot"><div>VALID system is booting<span class="dots"></span></div>
+  <div id="boot-bar" role="progressbar" aria-label="Start" aria-valuemin="0" aria-valuemax="100"><div id="boot-fill"></div></div>
+  <ul id="boot-log"><li>Connecting</li></ul></div>
 <main class="stage-wrap">
   <!-- Full-picture layout: the picture fills the stage and the readings
        sit over its lower edge, like a broadcast test-signal monitor. Full
@@ -1174,15 +1187,48 @@ function render(s) {
   draw(s);
 }
 
+// The booting screen: how far the start is, and the last lines of what
+// happened. Both come from the analyzer; nothing here moves by itself. When
+// the start is done the bar is shown full for a moment.
+const BOOT_LINES = 5;
+let bootEnd = 0;
+function drawBoot(s) {
+  const el = $("boot"), on = !stopped && !!(s.calibrating || s.booting);
+  const fill = (part) => {
+    $("boot-fill").style.width = 100 * part + "%";
+    $("boot-bar").setAttribute("aria-valuenow", Math.round(100 * part));
+  };
+  if (on) {
+    clearTimeout(bootEnd); bootEnd = 0;
+    el.classList.remove("ready");
+    el.hidden = false;
+    if (!s.boot) return;
+    fill(s.boot.fraction);
+    $("boot-log").replaceChildren(...s.boot.log.slice(-BOOT_LINES).map((e) => {
+      const li = document.createElement("li"), w = document.createElement("span");
+      w.className = "when"; w.textContent = e.t.slice(11, 19);
+      li.append(w, e.text);
+      return li;
+    }));
+  } else if (!el.hidden && !bootEnd) {
+    const began = parseFloat($("boot-fill").style.width) > 0;
+    if (stopped || s.error || !s.state || !began) { el.hidden = true; return; }   // an error, or a page opened later
+    fill(1);
+    el.classList.add("ready");
+    bootEnd = setTimeout(() => { el.hidden = true; bootEnd = 0; }, 700);
+  } else if (bootEnd && (stopped || s.error)) {
+    clearTimeout(bootEnd); bootEnd = 0;
+    el.hidden = true;
+  }
+}
+
 // One status on screen. Anything it lacks (all of it, before the analyzer's
 // first status or after clearReadings()) shows as a placeholder.
 function draw(s) {
   last = s;
   // Boot screen until the analyzer is ready (an ERROR/REFUSED state shows
   // the page, so its banner can be read).
-  $("boot").hidden = stopped || (!s.calibrating && !s.booting);
-  if (s.booting) $("boot-sub").textContent = s.booting;
-  else if (s.calibrating) $("boot-sub").textContent = "Calibrating";
+  drawBoot(s);
   $("b-refused").textContent = s.error || "";   // why there is no input, or why it stopped
   $("b-refused").classList.toggle("show", !!s.error);
   const out = s.output || {};
