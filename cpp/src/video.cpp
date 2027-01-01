@@ -544,15 +544,17 @@ std::vector<FlashEvent> detect_flashes(std::span<const double> metric, double mi
 
     // Is `v` the same before a flash and after it? A fine ripple is the noise's,
     // the rest a change. The flash's own edges, half its width each side, are
-    // not looked at.
+    // not looked at. Two pictures are taken together: an older card's are
+    // brighter and darker in turn, by more than this allows (Old Valid.mov).
     const auto steady = [](std::span<const double> v, std::size_t first, std::size_t last, double most_ripple) {
         constexpr std::size_t kLook = 10;
         const std::size_t edge = (last - first) / 2;
         std::vector<double> near;
-        for (std::size_t i = first > edge + kLook ? first - edge - kLook : 0; i + edge < first; ++i)
-            if (std::isfinite(v[i])) near.push_back(v[i]);
-        for (std::size_t i = last + edge + 1; i < std::min(v.size(), last + edge + 1 + kLook); ++i)
-            if (std::isfinite(v[i])) near.push_back(v[i]);
+        const auto pair = [&](std::size_t i) {
+            if (const double m = 0.5 * (v[i] + v[i + 1]); std::isfinite(m)) near.push_back(m);
+        };
+        for (std::size_t i = first > edge + kLook ? first - edge - kLook : 0; i + edge + 1 < first; ++i) pair(i);
+        for (std::size_t i = last + edge + 1; i + 1 < std::min(v.size(), last + edge + 1 + kLook); ++i) pair(i);
         if (near.size() < 2) return true;
         const auto [least, most] = std::minmax_element(near.begin(), near.end());
         return *most - *least < most_ripple;

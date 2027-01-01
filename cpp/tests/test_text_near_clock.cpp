@@ -1,7 +1,7 @@
 // Something changes in the picture round the clock: text that comes, goes,
 // blinks or counts, or the brightness. The flash is measured against that part
 // of the picture, so each of these was read as a flash, and readings were up to
-// 1.5 s wrong, LOCKED (FINDINGS 6.26). Also a picture that loses its clock hand
+// 1.5 s wrong, LOCKED (FINDINGS 6.27). Also a picture that loses its clock hand
 // and keeps its flash (read from the flash), and one whose hand turns slower
 // than its flashes repeat (shown, not LOCKED).
 //
@@ -153,6 +153,30 @@ static void no_hand(const std::string& dir) {
     CHECK(r.worst < 2.0);   // the flash alone, without the hand's averaging
 }
 
+// As an older card's recording (Old Valid.mov): no hand, a shallow flash, and a
+// brightness that is another on every other picture. Nothing changes beside a
+// flash there: it was left out for that, and the recording no longer read.
+static void flicker(const std::string& dir) {
+    for (const bool hand : {true, false}) {
+        std::printf("every other picture brighter, a shallow flash, %s hand from 30 s on\n", hand ? "a" : "no");
+        long long n = 0;
+        const auto r = run(dir, 70, [&](Picture& p, double t) {
+            ++n;
+            if (t < 30) return;
+            for (int y = 180; y < 540; ++y)
+                for (int x = 460; x < 820; ++x) {
+                    const double d = std::hypot(x - 639.5, y - 359.5);
+                    auto& v = p[std::size_t(y) * W + x];
+                    if (!hand && d > 90 && d < 170) v = 60;
+                    if (d < 68) v = std::uint8_t(std::min(255, 50 + v * 2 / 3 + (n % 2 && (x + 2 * y) % 5 < 2)));
+                }
+        });
+        CHECK(r.method == (hand ? "hand" : "flash"));
+        CHECK(r.late_locked > 0);
+        CHECK(r.worst < 0.1);
+    }
+}
+
 // From 30 s on the hand turns 1 % slower than the flashes repeat.
 static void disagree(const std::string& dir) {
     std::printf("a hand that turns 1 %% slower than the flash repeats, from 30 s on\n");
@@ -178,7 +202,7 @@ int main(int argc, char** argv) {
     const std::string only = argc > 2 ? argv[2] : "";
     const struct { const char* name; void (*run)(const std::string&); } cases[] = {
         {"appears", appears}, {"captions", captions}, {"blinks", blinks}, {"seconds", seconds}, {"on_disc", on_disc},
-        {"fade", fade}, {"gain_step", gain_step}, {"no_hand", no_hand}, {"disagree", disagree},
+        {"fade", fade}, {"gain_step", gain_step}, {"no_hand", no_hand}, {"flicker", flicker}, {"disagree", disagree},
     };
     int ran = 0;
     for (const auto& c : cases)

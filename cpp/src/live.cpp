@@ -978,7 +978,7 @@ void Analyzer::analyze_video(bool final) {
 
     // The cycle's length comes from flashes that find the hand at the same
     // angle. Any two dips about a cycle apart set it before, and a false one
-    // made the hand fit no more (FINDINGS 6.26). With no hand to go by, all.
+    // made the hand fit no more (FINDINGS 6.27). With no hand to go by, all.
     {
         const bool hand = !video::hand_epochs_from_polar(polar, fps_, -90.0, period(), video::HandModel::Eccentric, kHandSupportS).rejected;
         const double nominal = cfg_.profile.cycle_period_s.value_or(kNominalPeriod);
@@ -1044,8 +1044,11 @@ void Analyzer::analyze_video(bool final) {
     // a picture that loses its clock must not get epochs extrapolated from
     // the line fitted over the frames before (they read 0.6 ms off).
     // At end of stream (final) the last epochs keep whatever coverage exists.
-    const auto hand = video::hand_epochs_from_polar(polar, fps_, event_angle_.value_or(-90.0), per,
-                                                    video::HandModel::Eccentric, final ? 0.0 : kHandSupportS);
+    auto hand = video::hand_epochs_from_polar(polar, fps_, event_angle_.value_or(-90.0), per,
+                                              video::HandModel::Eccentric, kHandSupportS);
+    // What is no hand is none at the end either.
+    if (final && !hand.rejected)
+        hand = video::hand_epochs_from_polar(polar, fps_, event_angle_.value_or(-90.0), per, video::HandModel::Eccentric, 0.0);
     hand_rms_ = std::isfinite(hand.rms_deg) ? std::optional<double>(hand.rms_deg) : std::nullopt;
     video_epochs_.clear();
     bool sure = true;   // the hand and the flash agree

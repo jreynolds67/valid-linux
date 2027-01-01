@@ -178,7 +178,7 @@ constexpr double kFlashSteady = 0.02;
 // is a ratio against the picture round the clock, so text that comes or goes
 // there shifts it: each picture's level is the median of those just round it,
 // and a flash with such a change near it is timed on the disc alone, or left
-// out where that is not steady either (FINDINGS 6.26).
+// out where that is not steady either (FINDINGS 6.27).
 // disc, when given: the inner disc's own luma in the same pictures. The flash
 // darkens the disc itself, and its middle is at the same time in both: text
 // round the clock moves only the ratio, a change of brightness only the disc.
