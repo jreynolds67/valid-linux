@@ -826,6 +826,22 @@ the same clip, decoded as `filemode` does:
 
 The +0.4546 ms elsewhere in these documents is the earlier value.
 
+**VALID's fallback angle** (`event_hand_angle_deg_eccentric`), used only while
+the flash teaches no angle, came from the same altered pictures. Live loop from
+raw pixels decoded with 6.1.1, the clock's interior held still so that there is
+no flash; with the flash the reading is +0.4563 ms:
+
+| Picture | Fallback -90.7367 (old) | Fallback -90.7323 | Angle learned from the flash |
+|---|---|---|---|
+| 720p reference | +0.5068 ms | +0.4579 ms | -90.7321 |
+| upscaled to 1080p | +0.4414 ms | +0.3925 ms | -90.7380 |
+
+The 720p profile now has -90.7323. The 1080p profile keeps -90.7367: on the only
+1080p version of the clip measured, the new value is further off. The picture
+decides the last hundredth of a degree (0.11 ms): VALID's own generator gives
+-90.7466 at 720p and -90.7476 at 1080p. A reading on the fallback is therefore
+not as exact as one on the flash.
+
 ## 7. Not yet verified
 
 - **Native 1080p59.94 render (§3.5).** The deployment format. The decoder
