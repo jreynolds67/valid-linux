@@ -27,13 +27,21 @@ too if media/valid_ref_720p5994.mov exists and the optional filemode
 package (ffmpeg reader) is installed. Vectors are generated, not committed:
 the reference media stays out of git.
 
+The production reference is decoded with one ffmpeg version only,
+PINNED_FFMPEG: from version 8 on, ffmpeg changes the luma on its way to gray,
+differently on Intel and ARM, which moved this reference by 0.06 ms
+(docs/FINDINGS.md, 6.25). With another version, or if the decoded pictures
+are not the expected ones, the export stops with an error.
+
 Run:  ./.venv/bin/python python_deprecated/tests/export_vectors.py [--out build/vectors]
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -53,6 +61,38 @@ from tests.support.valid_signal import SynthConfig, synth_audio, synth_video_arr
 
 REFERENCE_MEDIA = REPO / "media" / "valid_ref_720p5994.mov"
 REFERENCE_PROFILE = REPO / "docs" / "profiles" / "valid8_720p5994.json"
+
+# Ubuntu 24.04's ffmpeg, which VALID is installed with. Its gray picture is
+# the file's own luma to within one 8-bit step.
+PINNED_FFMPEG = "6.1.1"
+# SHA-256 of the reference's first ACQUIRE_FRAMES pictures as it decodes them
+# (frames_acq.u8).
+REFERENCE_FRAMES_SHA256 = "fcb5a0f42c66fcb53a63e283ce5b48f6a56bb57cb9ebc08d2ecb1ff1e03ba9eb"
+
+
+def pinned_ffmpeg_problem() -> str | None:
+    """Why the ffmpeg and ffprobe on PATH may not decode the reference, or None."""
+    for tool in ("ffmpeg", "ffprobe"):
+        try:
+            out = subprocess.run([tool, "-version"], capture_output=True,
+                                 encoding="utf-8", errors="replace").stdout
+        except OSError:
+            return f"{tool} is not on PATH"
+        words = out.split()
+        version = words[2] if words[1:2] == ["version"] and len(words) > 2 else "unknown"
+        # A distribution appends its own revision: 6.1.1-3ubuntu5.
+        if version.split("-")[0] != PINNED_FFMPEG:
+            return f"{tool} on PATH is version {version}"
+    return None
+
+
+def check_reference_frames(open_frames) -> str | None:
+    digest = hashlib.sha256()
+    for frame in open_frames(video_char.ACQUIRE_FRAMES):
+        digest.update(np.ascontiguousarray(frame, dtype=np.uint8))
+    got = digest.hexdigest()
+    return None if got == REFERENCE_FRAMES_SHA256 else (
+        f"the decoded pictures are not the expected ones (SHA-256 {got})")
 
 
 def _channel_record(samples: np.ndarray, fs: int, ch: int, lead: int) -> dict:
@@ -154,6 +194,24 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=Path, default=REPO / "build" / "vectors")
     args = ap.parse_args()
+
+    # Before anything is written, so that a refused export leaves no mixture.
+    mediaio = file_frames = None
+    if REFERENCE_MEDIA.exists():
+        try:
+            from filemode import mediaio
+            from filemode.video_file import open_frames as file_frames
+        except ImportError:
+            pass
+        else:
+            problem = pinned_ffmpeg_problem() or check_reference_frames(file_frames(REFERENCE_MEDIA))
+            if problem:
+                print(f"error: {problem}.\nThe reference vectors need ffmpeg {PINNED_FFMPEG} "
+                      f"(Ubuntu 24.04's package): another version decodes {REFERENCE_MEDIA.name} "
+                      "differently and moves the reference reading. Put that version first on PATH. "
+                      "Nothing was written.", file=sys.stderr)
+                return 1
+
     args.out.mkdir(parents=True, exist_ok=True)
 
     print(f"writing vectors to {args.out}")
@@ -181,21 +239,17 @@ def main() -> int:
                        info, samples, cfg.sample_rate, profile)
         del arr
 
-    if REFERENCE_MEDIA.exists():
-        try:
-            from filemode import mediaio
-        except ImportError:
-            print("  reference: skipped (filemode not installed)")
-        else:
-            from tools.decode.analysis import load_profile_left_lead
-            samples, fs = mediaio.read_audio(REFERENCE_MEDIA)
-            ref_samples = np.asarray(samples, dtype=np.float64)
-            write_case(args.out, "reference_720p5994", ref_samples,
-                       int(fs), load_profile_left_lead(REFERENCE_PROFILE))
-            from filemode.video_file import open_frames as file_frames
-            write_analysis(args.out / "reference_720p5994", file_frames(REFERENCE_MEDIA),
-                           mediaio.video_info(REFERENCE_MEDIA), np.asarray(samples), int(fs),
-                           REFERENCE_PROFILE)
+    if mediaio:
+        from tools.decode.analysis import load_profile_left_lead
+        samples, fs = mediaio.read_audio(REFERENCE_MEDIA)
+        ref_samples = np.asarray(samples, dtype=np.float64)
+        write_case(args.out, "reference_720p5994", ref_samples,
+                   int(fs), load_profile_left_lead(REFERENCE_PROFILE))
+        write_analysis(args.out / "reference_720p5994", file_frames(REFERENCE_MEDIA),
+                       mediaio.video_info(REFERENCE_MEDIA), np.asarray(samples), int(fs),
+                       REFERENCE_PROFILE)
+    elif REFERENCE_MEDIA.exists():
+        print("  reference: skipped (filemode not installed)")
     else:
         print("  reference: skipped (media not present)")
     return 0

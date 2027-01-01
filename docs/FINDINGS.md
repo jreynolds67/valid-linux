@@ -794,6 +794,38 @@ counter 80 ppm off PTP gives UTC within 0.01 µs of the simulated truth. Lost
 PTP, a stepping clock, a silent or changed grandmaster and a wrong domain are
 each noticed.
 
+## 6.25 The reference reading moved with the ffmpeg version (2027-01-01)
+
+The frozen Python reference read the 720p clip at +0.5049 ms on the Ubuntu PC
+against the +0.4546 ms in these documents. VALID read +0.4562 ms. Measured on
+the same clip, decoded as `filemode` does:
+
+| ffmpeg | luma against the file's own (Y' scaled to 0-255) | Python, profile angle -90.722 | Python, angle from this clip's flash |
+|---|---|---|---|
+| 6.1.1 | within 1 step | +0.5049 ms | +0.4563 ms, at -90.7176 |
+| 7.1.1 | within 1 step, clean-aperture border black | +0.5091 ms | +0.4563 ms, at -90.7173 |
+| 9.0.2, Intel | up to about 40 steps off | +0.4412 ms | +0.4563 ms, at -90.7234 |
+| 8 or 9, ARM | up to about 40 steps off | +0.4546 ms | |
+
+- **Cause.** From version 8 on, ffmpeg converts to gray through another colour
+  matrix (the fault `FileSource` avoids with `setparams`, 6.7; the frozen
+  Python does not). That changes the drawn hand's luma and so the angle read
+  from it, by about 0.006 deg, which is 0.06 ms.
+- **The documented value came from such pictures.** The first 3 pictures stored
+  with the original vectors are equal, in every pixel, to what ffmpeg 8.0.1,
+  8.1.2 and 9.0.2 give on ARM. The profile's line-model angle belonged to those
+  pictures. Used on correct ones, it is off by 0.05 ms.
+- **The same version differs between Intel and ARM** from version 8 on. 6.1.1
+  gives the same 240 pictures on both.
+- **Now.** `export_vectors.py` decodes the reference with ffmpeg 6.1.1 only, and
+  checks the pictures by checksum. `event_hand_angle_deg` is calibrated on them:
+  -90.7176. Python reads +0.4560 ms, and VALID's largest difference from it over
+  all cycles falls from 0.0488 to 0.0005 ms (limit 0.05, unchanged). VALID does
+  not use this angle, and its reading is +0.4562 ms before and after, with 6.1.1
+  and with 9.0.2.
+
+The +0.4546 ms elsewhere in these documents is the earlier value.
+
 ## 7. Not yet verified
 
 - **Native 1080p59.94 render (§3.5).** The deployment format. The decoder
