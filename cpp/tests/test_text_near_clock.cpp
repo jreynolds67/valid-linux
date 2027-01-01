@@ -250,13 +250,47 @@ static void processed_flash(const std::string& dir) {
     flash_only(dir, [](Picture& p) { sharpen(p, -1); });
 }
 
+// A timecode that runs all the time, below the clock: white digits of seven
+// bars, 8 % of the picture high. It was up to 4.6 ms wrong, LOCKED, and 11 ms on
+// a black box (FINDINGS 6.28).
+static void digits(Picture& p, double t, int top, int h, bool box) {
+    static const int bars[10] = {0x77, 0x24, 0x5d, 0x6d, 0x2e, 0x6b, 0x7b, 0x25, 0x7f, 0x6f};   // top, upper left, upper right, middle, lower left, lower right, bottom
+    const int w = h * 55 / 100, thick = std::max(2, h / 7), step = h * 3 / 4, gap = h * 3 / 10;
+    const auto fill = [&](int x0, int y0, int x1, int y1, int v) {
+        for (int y = y0; y < y1; ++y)
+            for (int x = x0; x < x1; ++x) p[std::size_t(y) * W + x] = std::uint8_t(v);
+    };
+    const long long f = std::llround(t * 60000 / 1001) / 2, s = f / 30;
+    const int d[8] = {1, 0, 4, 7, int(s % 60 / 10), int(s % 10), int(f % 30 / 10), int(f % 30 % 10)};
+    const int wide = 8 * step + 3 * gap;
+    int x = W / 2 - wide / 2;
+    if (box) fill(x - h / 6, top - h / 6, x + wide + h / 6, top + h + h / 6, 0);
+    for (int i = 0; i < 8; ++i) {
+        const int b = bars[d[i]], mid = top + h / 2;
+        if (b & 1) fill(x, top, x + w, top + thick, 255);
+        if (b & 2) fill(x, top, x + thick, mid, 255);
+        if (b & 4) fill(x + w - thick, top, x + w, mid, 255);
+        if (b & 8) fill(x, mid - thick / 2, x + w, mid + thick - thick / 2, 255);
+        if (b & 16) fill(x, mid, x + thick, top + h, 255);
+        if (b & 32) fill(x + w - thick, mid, x + w, top + h, 255);
+        if (b & 64) fill(x, top + h - thick, x + w, top + h, 255);
+        x += step + (i % 2 ? gap : 0);
+    }
+}
+static void running_timecode(const std::string& dir) {
+    for (const bool box : {false, true}) {
+        std::printf("timecode running below the clock%s\n", box ? ", on a black box" : "");
+        steady(run(dir, 30, [&](Picture& p, double t) { digits(p, t, 530, 57, box); }));
+    }
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) return 2;
     const std::string only = argc > 2 ? argv[2] : "";
     const struct { const char* name; void (*run)(const std::string&); } cases[] = {
         {"appears", appears}, {"captions", captions}, {"blinks", blinks}, {"seconds", seconds}, {"on_disc", on_disc},
         {"fade", fade}, {"gain_step", gain_step}, {"no_hand", no_hand}, {"flicker", flicker}, {"disagree", disagree},
-        {"processed", processed}, {"processed_flash", processed_flash},
+        {"processed", processed}, {"processed_flash", processed_flash}, {"timecode", running_timecode},
     };
     int ran = 0;
     for (const auto& c : cases)
