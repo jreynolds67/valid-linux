@@ -45,14 +45,17 @@ static live::Snapshot run(gen::LoopbackSource& src, const std::string& profile_p
     live::Analyzer an(cfg);
     events.clear();
     if (pin) an.set_coherence_ref(pin);
-    long long n = 0;
+    // The generator makes a change ready in the background, at low priority,
+    // while this runs as fast as it can: pictures that wait for one don't count.
+    long long n = 0, counted = 0;
     for (;;) {
         const auto u = src.next();
         if (u.kind == source::Unit::Kind::End) break;
         if (u.kind == source::Unit::Kind::Frame) {
             an.push_frame(u.frame, u.t_s);
             if (on_frame) on_frame(n);
-            if (++n >= frames) break;
+            ++n;
+            if (!src.change_pending() && ++counted >= frames) break;
         } else if (u.kind == source::Unit::Kind::Audio) {
             an.push_audio(u.audio, u.channels, u.t_s);
         } else if (u.kind == source::Unit::Kind::Discontinuity) {

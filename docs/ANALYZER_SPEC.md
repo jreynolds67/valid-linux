@@ -257,7 +257,7 @@ Times are from the first click `C`:
 
 - Treat all Glass events as **asynchronous events in continuous time** — per-frame hardware timestamps only, never frame counting (phone refresh beats against camera shutter; upstream may be VFR).
 - Glass-mode accuracy class is inherently softer than SDI VALID (phone screen/speaker emission latency, camera exposure integration). Advertise ± half a frame class accuracy unless/until calibration proves better.
-- **Relative input-to-input timing** (no decode needed): built Dec 2026 for two inputs as Content in the Video Timing panel (each input's flash events against the reference input's).
+- **Relative input-to-input timing** (no decode needed): built Dec 2026, for up to four inputs, as Content in the Video Timing panel (each input's flash events against the reference input's).
 
 ---
 
@@ -781,7 +781,7 @@ The app can also *be* the VALID source: synthesize the full 16-channel tone sequ
 
 ### 15.5 Hardware note
 
-Simultaneous generate + analyze requires independent capture and playback sub-devices. The appliance target is one or two inputs and one output (§5.2c): on DeckLink IP, one ST 2110 stream each; on SDI, a Duo 2 (connectors configurable as inputs/outputs) or 8K Pro. On hardware that cannot provide both, the CLI must refuse the configuration at startup and say which stream is missing.
+Simultaneous generate + analyze requires independent capture and playback sub-devices. The appliance target is one to four inputs and one output (§5.2c; four since Dec 31, 2026, tried on the simulated network only): on DeckLink IP, one ST 2110 stream each; on SDI, a Duo 2 (connectors configurable as inputs/outputs) or 8K Pro. On hardware that cannot provide both, the CLI must refuse the configuration at startup and say which stream is missing.
 
 ### 15.6 UI additions
 

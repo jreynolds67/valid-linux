@@ -8,7 +8,7 @@
 // Configuration (JSON; relative paths are relative to the config file):
 //
 //   {
-//     // "inputs": [ {...}, {...} ] instead analyses two inputs at once
+//     // "inputs": [ {...}, {...} ] instead analyses up to four inputs at once
 //     "input": { "type": "file", "path": "media/x.mov",
 //                "audio_path": "...", "realtime": true, "loop": false },
 //     // or { "type": "st2110", "device": "sim", "channels": 16, ...generator settings... }
@@ -147,8 +147,8 @@ struct InputConfig {
 };
 
 // Inputs analysed at once (MatchBox manual 8.3.8: Video Timing between
-// inputs). 
-inline constexpr int kMaxInputs = 2;
+// inputs). Nothing else depends on the number; what limits it is the machine.
+inline constexpr int kMaxInputs = 4;
 
 struct Config {
     std::string config_path;
