@@ -1,0 +1,22 @@
+--- a/drivers/net/intel/ice/ice_ethdev.c
++++ b/drivers/net/intel/ice/ice_ethdev.c
+@@ -7788,6 +7788,19 @@
+ 	if (!pi)
+ 		return -ENOTSUP;
+ 
++	if (fec_capa == RTE_ETH_FEC_MODE_CAPA_MASK(NOFEC)) {
++		/* As the kernel driver does it: no FEC option is offered at all. */
++		memcpy(&cfg, &pi->phy.curr_user_phy_cfg, sizeof(cfg));
++		if (ice_cfg_phy_fec(pi, &cfg, ICE_FEC_NONE))
++			return -EIO;
++		if (pi->phy.curr_user_phy_cfg.link_fec_opt == cfg.link_fec_opt)
++			return 0;
++		cfg.caps |= ICE_AQ_PHY_ENA_AUTO_LINK_UPDT;
++		if (ice_aq_set_phy_cfg(pi->hw, pi, &cfg, NULL))
++			return -EAGAIN;
++		return 0;
++	}
++
+ 	if (fec_capa & ~(RTE_ETH_FEC_MODE_CAPA_MASK(AUTO) |
+ 			RTE_ETH_FEC_MODE_CAPA_MASK(BASER) |
+ 			RTE_ETH_FEC_MODE_CAPA_MASK(RS)))

@@ -143,9 +143,47 @@ target_include_directories(valid_playout PUBLIC include)
 target_link_libraries(valid_playout PUBLIC valid_gen valid_utc Threads::Threads)
 
 # ST 2110 on a plain network card: the receiver, and a simulated input.
-add_library(valid_net src/net/receiver.cpp src/net/merge.cpp src/net/anc.cpp src/net/sound.cpp src/net/stamp_check.cpp src/net/sim_port.cpp src/net/sim_output.cpp)
+add_library(valid_net src/net/receiver.cpp src/net/merge.cpp src/net/anc.cpp src/net/sound.cpp src/net/stamp_check.cpp src/net/sim_port.cpp src/net/sim_output.cpp
+  src/net/card.cpp src/net/card_options.cpp src/net/card_master.cpp src/net/card_picture.cpp)
 target_include_directories(valid_net PUBLIC include)
 target_link_libraries(valid_net PUBLIC valid_playout valid_transport valid_st2110 valid_core)   # each uses the other: InputFormat
+
+# The network card (net/card.hpp): Intel's Media Transport Library with our patches,
+# from deploy/linux/card/build.sh. ON: without it nothing is built.
+set(VALID_CARD AUTO CACHE STRING "Support for the network card: ON, OFF, or AUTO if the library is found")
+if(NOT VALID_CARD STREQUAL "OFF" AND UNIX AND NOT APPLE)
+  find_package(PkgConfig)
+  if(PkgConfig_FOUND)
+    pkg_check_modules(MTL mtl)
+    pkg_check_modules(DPDK libdpdk)
+  endif()
+endif()
+if(MTL_FOUND AND DPDK_FOUND)
+  # Without the patches it would follow the first grandmaster for good.
+  include(CheckCXXSourceCompiles)
+  set(CMAKE_REQUIRED_INCLUDES ${MTL_INCLUDE_DIRS})
+  check_cxx_source_compiles("#include <mtl/mtl_api.h>
+    int main() { mtl_init_params p{}; return p.ptp_announce_notify || p.port_params[0].fec_capa || p.ptp_outlier_ns; }" VALID_MTL_PATCHED)
+  unset(CMAKE_REQUIRED_INCLUDES)
+  if(VALID_MTL_PATCHED)
+    # DPDK's headers want its own compiler flags (-march). They stay with these files:
+    # anywhere else they would change how the readings are rounded.
+    add_library(valid_card OBJECT src/net/card_mtl.cpp src/net/card_mtl_in.cpp src/net/card_mtl_out.cpp)
+    target_include_directories(valid_card PRIVATE include)
+    target_include_directories(valid_card SYSTEM PRIVATE ${MTL_INCLUDE_DIRS} ${DPDK_INCLUDE_DIRS})
+    target_compile_options(valid_card PRIVATE ${DPDK_CFLAGS_OTHER} -ffp-contract=off)
+    target_sources(valid_net PRIVATE $<TARGET_OBJECTS:valid_card>)
+    target_compile_definitions(valid_net PRIVATE VALID_HAS_MTL)
+    target_link_directories(valid_net PUBLIC ${MTL_LIBRARY_DIRS})
+    target_link_libraries(valid_net PUBLIC ${MTL_LIBRARIES} rte_ethdev)
+    set(VALID_HAS_CARD ON)
+  else()
+    message(WARNING "The Media Transport Library found lacks VALID's patches (deploy/linux/card/build.sh); it is not used")
+  endif()
+endif()
+if(VALID_CARD STREQUAL "ON" AND NOT VALID_HAS_CARD)
+  message(FATAL_ERROR "VALID_CARD is ON, but the Media Transport Library with VALID's patches was not found (deploy/linux/card/build.sh)")
+endif()
 
 # NMOS: registers with the plant's registry and takes connections.
 add_library(valid_nmos src/nmos/http.cpp src/nmos/node.cpp)
@@ -404,6 +442,34 @@ target_link_libraries(test_two_paths PRIVATE valid_core)
 add_test(NAME two_paths COMMAND test_two_paths)
 add_test(NAME two_paths_service COMMAND test_two_paths service "${CMAKE_CURRENT_SOURCE_DIR}/..")
 set_tests_properties(two_paths_service PROPERTIES RUN_SERIAL TRUE)   # against the clock
+
+# The network card (docs: net/card.hpp). What needs no card and no driver:
+add_executable(test_card_picture tests/test_card_picture.cpp)
+target_link_libraries(test_card_picture PRIVATE valid_net)
+add_test(NAME card_picture COMMAND test_card_picture)
+# The plant's recordings are not in the repository.
+set(VALID_RECORDINGS "" CACHE PATH "Folder with ST 2110 recordings (*.pcap) for the tests")
+add_test(NAME card_picture_recorded COMMAND test_card_picture recorded "${VALID_RECORDINGS}")
+set_tests_properties(card_picture_recorded PROPERTIES SKIP_RETURN_CODE 77)
+add_executable(test_card_master tests/test_card_master.cpp)
+target_link_libraries(test_card_master PRIVATE valid_net)
+add_test(NAME card_master COMMAND test_card_master)
+add_executable(test_card_options tests/test_card_options.cpp)
+target_link_libraries(test_card_options PRIVATE valid_net)
+add_test(NAME card_options COMMAND test_card_options)
+# With the library, over a cable of software: tests/card_cable.sh up. Skipped without it.
+if(VALID_HAS_CARD)
+  add_executable(test_card tests/test_card.cpp)
+  target_link_libraries(test_card PRIVATE valid_core)
+  foreach(t IN ITEMS "loop 720p59.94" "loop 1080p29.97 GPM" "loop 1080i59.94" "timecode 720p59.94" "timecode 1080i59.94" "connect 720p59.94" "readings 720p59.94" "master")
+    string(REPLACE " " ";" a "${t}")
+    string(REPLACE " " "_" n "card_cable_${t}")
+    add_test(NAME ${n} COMMAND test_card "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles" ${a})
+    set_tests_properties(${n} PROPERTIES RUN_SERIAL TRUE SKIP_RETURN_CODE 77 TIMEOUT 180)
+  endforeach()
+  add_test(NAME card_cable_program COMMAND test_card "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles" program $<TARGET_FILE:valid>)
+  set_tests_properties(card_cable_program PROPERTIES RUN_SERIAL TRUE SKIP_RETURN_CODE 77 TIMEOUT 180)
+endif()
 
 add_executable(test_missing_sound tests/test_missing_sound.cpp)
 target_link_libraries(test_missing_sound PRIVATE valid_core)

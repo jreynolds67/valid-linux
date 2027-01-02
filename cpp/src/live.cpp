@@ -1,5 +1,6 @@
 #include "valid/live.hpp"
 
+#include "valid/cores.hpp"
 #include "valid/blits_ring.hpp"
 #include "valid/dsp.hpp"
 
@@ -293,14 +294,14 @@ Analyzer::Analyzer(Config cfg) : cfg_(std::move(cfg)), blits_(cfg_.format.sample
     fs_ = cfg_.format.sample_rate;
     bt_.resize(static_cast<std::size_t>(std::max(0, cfg_.format.audio_channels)));
     workers_ = cfg_.analysis_threads > 0 ? static_cast<std::size_t>(cfg_.analysis_threads)
-                                         : std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 8);
+                                         : std::clamp<std::size_t>(usable_cores(), 1, 8);
     f0_window_ = std::bit_floor(static_cast<std::size_t>(kF0EstimateMaxS * std::max(fs_, 1)));
     // Half the machine's threads: the estimates are bound by memory, not by
     // arithmetic, and the capture and analysis threads need the rest.
     if (cfg_.background_estimates)
         f0_pool_ = std::make_unique<EstimatePool>(
             cfg_.estimate_threads > 0 ? static_cast<std::size_t>(cfg_.estimate_threads)
-                                      : std::clamp<std::size_t>(std::thread::hardware_concurrency() / 2, 1, 16));
+                                      : std::clamp<std::size_t>(usable_cores() / 2, 1, 16));
     ch_.resize(static_cast<std::size_t>(std::max(0, cfg_.format.audio_channels)));
     check_ = profile::check(cfg_.profile, cfg_.format);
     for (const auto& w : check_.warnings) emit(0, "profile warning: " + w);

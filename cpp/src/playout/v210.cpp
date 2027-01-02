@@ -112,6 +112,25 @@ void unpack_chroma420_8(const std::uint8_t* v210, long row_bytes, int width, int
     }
 }
 
+void v210_to_rfc4175(const std::uint8_t* v210, int width, std::uint8_t* out) {
+    // Four samples of ten bits, the first one highest, in five bytes.
+    const auto put = [&out](std::uint64_t a, std::uint64_t b, std::uint64_t c, std::uint64_t d) {
+        const std::uint64_t v = a << 30 | b << 20 | c << 10 | d;
+        out[0] = std::uint8_t(v >> 32);
+        out[1] = std::uint8_t(v >> 24);
+        out[2] = std::uint8_t(v >> 16);
+        out[3] = std::uint8_t(v >> 8);
+        out[4] = std::uint8_t(v);
+        out += 5;
+    };
+    for (int x = 0; x < width; x += 6, v210 += 16) {
+        const std::uint32_t a = get32(v210), b = get32(v210 + 4), c = get32(v210 + 8), d = get32(v210 + 12);
+        put(a & 0x3FF, a >> 10 & 0x3FF, a >> 20 & 0x3FF, b & 0x3FF);
+        if (x + 2 < width) put(b >> 10 & 0x3FF, b >> 20 & 0x3FF, c & 0x3FF, c >> 10 & 0x3FF);
+        if (x + 4 < width) put(c >> 20 & 0x3FF, d & 0x3FF, d >> 10 & 0x3FF, d >> 20 & 0x3FF);
+    }
+}
+
 gen::Frame unpack(const std::uint8_t* v210, long row_bytes, int width, int height) {
     gen::Frame f(width, height);
     for (int y = 0; y < height; ++y) {

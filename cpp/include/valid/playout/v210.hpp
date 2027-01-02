@@ -41,6 +41,11 @@ void unpack_luma8(const std::uint8_t* v210, long row_bytes, int width, int heigh
 void unpack_chroma420_8(const std::uint8_t* v210, long row_bytes, int width, int height, std::uint8_t* cb,
                         std::uint8_t* cr, int field = -1);
 
+// One row as it goes on the network (RFC 4175, 10-bit 4:2:2: Cb Y Cr Y in five
+// bytes). `width` even; writes rfc4175_row_bytes(width). No value is changed.
+inline long rfc4175_row_bytes(int width) { return long(width) * 5 / 2; }
+void v210_to_rfc4175(const std::uint8_t* v210, int width, std::uint8_t* out);
+
 // 10-bit planes from a v210 frame (for tests and the recorder).
 gen::Frame unpack(const std::uint8_t* v210, long row_bytes, int width, int height);
 

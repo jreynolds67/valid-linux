@@ -30,8 +30,8 @@ namespace valid::net {
 
 // The next moment (as a count of 48 kHz samples since the PTP epoch) after
 // now_tai_ns at which a sample, a picture of this rate and a whole 90 kHz tick
-// fall together on the PTP grid: six a second.
-std::int64_t next_grid_start(std::int64_t now_tai_ns, int fps_den);
+// fall together on the PTP grid: six a second, of 25 and 50 pictures a second one.
+std::int64_t next_grid_start(std::int64_t now_tai_ns, int fps_num, int fps_den);
 
 class SimWire {
 public:

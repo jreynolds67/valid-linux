@@ -34,7 +34,7 @@ bool SimPort::feed(Receiver& r) {
         start_ = opt_.start_tai_s * kRate;
         if (opt_.realtime) {
             const std::int64_t now = tai_now_ns();
-            start_ = next_grid_start(now, f.fps_den);
+            start_ = next_grid_start(now, f.fps_num, f.fps_den);
             std::this_thread::sleep_for(std::chrono::nanoseconds(start_ * 62500 / 3 - now));
         }
     }

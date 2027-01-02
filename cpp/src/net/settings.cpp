@@ -153,4 +153,17 @@ std::string settings_json(const Settings& s) {
         .str();
 }
 
+void SendFormat::set(const Settings& s) {
+    std::uint32_t all = s.packing == "GPM";
+    for (std::size_t e = 0; e < kEssences; ++e) all |= static_cast<std::uint32_t>(s.payload_types[e] & 0x7f) << (1 + 7 * e);
+    all_ = all;
+}
+
+SendFormat::Now SendFormat::now() const {
+    const std::uint32_t all = all_;
+    Now n{(all & 1) != 0, {}};
+    for (std::size_t e = 0; e < kEssences; ++e) n.payload_types[e] = static_cast<int>(all >> (1 + 7 * e) & 0x7f);
+    return n;
+}
+
 }  // namespace valid::net

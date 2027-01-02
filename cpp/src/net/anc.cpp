@@ -40,27 +40,35 @@ std::uint32_t checksum(std::uint32_t sum) {
 
 }  // namespace
 
+AncWords anc_words(const timecode::Timecode& tc, int field) {
+    AncWords w;
+    w.did = kDid;
+    w.sdid = kSdid;
+    w.line = field == 1 ? kLineLower : kLine;
+    const bool second = field == 1 || (field < 0 && tc.second_of_pair());
+    const int frames = tc.wire_frames();
+    // ST 12-2: the nibbles of the time in words 1, 3, 5 ...; the user bits between them are 0.
+    std::array<int, kWords> udw{};
+    udw[0] = frames % 10;
+    udw[2] = frames / 10 | (tc.drop ? 4 : 0);
+    udw[4] = tc.seconds % 10;
+    udw[6] = tc.seconds / 10 | (second ? 8 : 0);   // the field mark of 30-frame systems
+    udw[8] = tc.minutes % 10;
+    udw[10] = tc.minutes / 10;
+    udw[12] = tc.hours % 10;
+    udw[14] = tc.hours / 10;
+    const int type = second ? 2 : 1;                // VITC1 or VITC2, bit by bit in bit 3 of words 1-8
+    for (std::size_t i = 0; i < udw.size(); ++i) w.udw[i] = static_cast<std::uint8_t>(udw[i] << 4 | (i < 8 && (type >> i & 1) ? 8 : 0));
+    return w;
+}
+
 std::vector<std::uint8_t> anc_payload(const timecode::Timecode* tc, int field, std::uint16_t seq_high) {
     std::vector<std::uint8_t> data;
     if (tc) {
-        const bool second = field == 1 || (field < 0 && tc->second_of_pair());
-        const int frames = tc->wire_frames();
-        // ST 12-2: the nibbles of the time in words 1, 3, 5 ...; the user bits between them are 0.
-        std::array<int, kWords> udw{};
-        udw[0] = frames % 10;
-        udw[2] = frames / 10 | (tc->drop ? 4 : 0);
-        udw[4] = tc->seconds % 10;
-        udw[6] = tc->seconds / 10 | (second ? 8 : 0);   // the field mark of 30-frame systems
-        udw[8] = tc->minutes % 10;
-        udw[10] = tc->minutes / 10;
-        udw[12] = tc->hours % 10;
-        udw[14] = tc->hours / 10;
-        const int type = second ? 2 : 1;                // VITC1 or VITC2, bit by bit in bit 3 of words 1-8
-        for (std::size_t i = 0; i < udw.size(); ++i) udw[i] = udw[i] << 4 | (i < 8 && (type >> i & 1) ? 8 : 0);
-
+        const auto w = anc_words(*tc, field);
         Bits b(data);
         b.put(0, 1);                                    // C: luma
-        b.put(static_cast<std::uint32_t>(field == 1 ? kLineLower : kLine), 11);
+        b.put(static_cast<std::uint32_t>(w.line), 11);
         b.put(0, 12);                                   // offset in the line
         b.put(0, 8);                                    // S, StreamNum
         std::uint32_t sum = 0;
@@ -68,7 +76,7 @@ std::vector<std::uint8_t> anc_payload(const timecode::Timecode* tc, int field, s
         put(kDid);
         put(kSdid);
         put(kWords);
-        for (const int v : udw) put(v);
+        for (const int v : w.udw) put(v);
         b.put(checksum(sum), 10);
         b.align();
     }

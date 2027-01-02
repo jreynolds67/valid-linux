@@ -43,12 +43,14 @@ public:
     int port() const;
 
 private:
+    net::Settings saved() const;                   // now_ with later_
     void run(const net::Settings& s);              // the Node anew
     Config cfg_;
     std::function<void(const std::string&)> note_;
     std::function<void(int)> ptp_domain_;
     mutable std::mutex m_;
     net::Settings now_;
+    std::vector<net::Interface> later_;            // as the page has them: with a card in use from the next start of VALID
     std::unique_ptr<nmos::Node> node_;             // null: error_ says why
     std::string error_;
     bool quit_ = false;

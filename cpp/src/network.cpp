@@ -23,7 +23,7 @@ nmos::Options node_options(const Config& c, const net::Settings& s) {
     o.systems.clear();
     for (const auto& u : s.systems) o.systems.push_back(nmos::base_url(u));
     o.paths.clear();
-    for (const auto& i : s.interfaces) o.paths.push_back({i.name, i.ip, i.mac});
+    for (const auto& i : s.interfaces) o.paths.push_back({i.name, i.ip, i.mac.empty() && c.card ? c.card->mac(o.paths.size()) : i.mac});
     if (o.paths.empty()) o.paths.emplace_back();
     for (const auto& in : c.inputs) {
         if (!in.route) continue;
@@ -64,7 +64,7 @@ nmos::Options node_options(const Config& c, const net::Settings& s) {
     return o;
 }
 
-Network::Network(const Config& c, std::function<void(const std::string&)> note) : cfg_(c), note_(std::move(note)), now_(c.network) { cfg_.nmos.note = note_; }
+Network::Network(const Config& c, std::function<void(const std::string&)> note) : cfg_(c), note_(std::move(note)), now_(c.network), later_(c.network.interfaces) { cfg_.nmos.note = note_; }
 
 void Network::run(const net::Settings& s) {
     node_.reset();   // first: the new one listens on the same port
@@ -72,6 +72,7 @@ void Network::run(const net::Settings& s) {
     n->start();
     node_ = std::move(n);
     error_.clear();
+    if (cfg_.send_format) cfg_.send_format->set(s);
 }
 
 Network::~Network() {
@@ -105,6 +106,12 @@ void Network::start() {
     });
 }
 
+net::Settings Network::saved() const {
+    auto s = now_;
+    s.interfaces = later_;
+    return s;
+}
+
 net::Settings Network::settings() const {
     std::lock_guard<std::mutex> lk(m_);
     return now_;
@@ -120,14 +127,17 @@ std::string Network::page_json() const {
     std::string found = "[";
     for (const auto& i : nmos::interfaces())
         found += (found.size() > 1 ? "," : "") + json::Object().add("name", i.name).add("ip", i.ip).add("mask", i.mask).add("mac", i.mac).str();
-    return json::Object().add_raw("settings", net::settings_json(now_)).add_raw("config", net::settings_json(cfg_.network_config)).add_raw("found", found + "]")
-        .add("error", error_).add("can_save", !cfg_.network_file.empty()).str();
+    return json::Object().add_raw("settings", net::settings_json(saved())).add_raw("config", net::settings_json(cfg_.network_config)).add_raw("found", found + "]")
+        .add("error", error_).add("restart", later_ != now_.interfaces).add("can_save", !cfg_.network_file.empty()).str();
 }
 
 void Network::set(const json::Value* doc) {
     std::lock_guard<std::mutex> lk(m_);
-    const auto to = doc ? net::parse_settings(*doc, now_) : cfg_.network_config;
+    auto to = doc ? net::parse_settings(*doc, saved())  : cfg_.network_config;
     const auto was = now_;
+    // The network card's ports are taken once, at the start.
+    auto next = to;
+    if (cfg_.card) to.interfaces = was.interfaces;
     auto apart = to;
     apart.ptp_domain = was.ptp_domain;
     if (!(apart == was) || !node_) {   // the PTP domain is not the Node's business
@@ -140,11 +150,12 @@ void Network::set(const json::Value* doc) {
         }
     }
     now_ = to;
+    later_ = next.interfaces;
     if (to.ptp_domain != was.ptp_domain && ptp_domain_) ptp_domain_(to.ptp_domain);
     if (cfg_.network_file.empty()) return;
     std::error_code ec;
     if (!doc) std::filesystem::remove(cfg_.network_file, ec);
-    else if (!write_file(cfg_.network_file, net::settings_json(to))) throw std::invalid_argument("the settings are in use, but " + cfg_.network_file + " can't be written: they are gone after a restart");
+    else if (!write_file(cfg_.network_file, net::settings_json(next))) throw std::invalid_argument("the settings are in use, but " + cfg_.network_file + " can't be written: they are gone after a restart");
 }
 
 namespace {

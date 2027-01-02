@@ -1,4 +1,5 @@
 #include "valid/gen/loopback.hpp"
+#include "valid/cores.hpp"
 #include "valid/low_priority.hpp"
 #include "valid/utc.hpp"
 
@@ -152,7 +153,7 @@ std::shared_ptr<LoopbackSource::Engine> LoopbackSource::build(const GeneratorCon
     // them in parallel so a 1080p sequence builds in a few seconds.
     // A change while on air is in no hurry: it must not take the machine
     // from the analysis.
-    const unsigned n_threads = std::clamp(std::thread::hardware_concurrency(), 1u, prev ? kLiveBuildThreads : 8u);
+    const unsigned n_threads = std::clamp(usable_cores(), 1u, prev ? kLiveBuildThreads : 8u);
     std::vector<std::thread> pool;
     std::atomic<int> next{0}, done{0};
     for (unsigned t = 0; t < n_threads; ++t)
