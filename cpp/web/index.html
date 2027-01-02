@@ -1255,7 +1255,7 @@ function draw(s) {
     if (v.latency_alert) why.set(v.latency_alert, [...(why.get(v.latency_alert) || []), v.input]);
   $("b-latency").replaceChildren(...[...why].map(([text, on]) => {
     const line = document.createElement("div");
-    line.textContent = `Input${on.length > 1 ? "s" : ""} ${on.join(" and ")}: Latency unreliable. ${text}`;
+    line.textContent = `Input${on.length > 1 ? "s" : ""} ${new Intl.ListFormat("en").format(on.map(String))}: Latency unreliable. ${text}`;
     return line;
   }));
   $("b-latency").classList.toggle("show", why.size > 0);
