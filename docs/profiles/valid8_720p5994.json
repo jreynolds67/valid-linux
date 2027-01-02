@@ -116,9 +116,9 @@
     "video_cycle_period_s": 4.004,
     "flash_width_frames": 7.0,
     "flash_depth_ratio": 0.1234,
-    "event_hand_angle_deg": -90.722,
-    "event_hand_angle_deg_eccentric": -90.7367,
-    "event_hand_angle_note": "event_hand_angle_deg is the frozen Python reference's line-model calibration, valid only for its own calibration window (it carries that window's partial-revolution bias). event_hand_angle_deg_eccentric is calibrated by the C++ eccentric hand model (line + once-per-revolution sin/cos term; hand fit rms 0.033 deg vs 0.216 deg, eccentricity 0.30 deg) on the same recording; the appliance uses it.",
+    "event_hand_angle_deg": -90.7176,
+    "event_hand_angle_deg_eccentric": -90.7323,
+    "event_hand_angle_note": "event_hand_angle_deg is the frozen Python reference's line-model calibration, valid only for its own calibration window (it carries that window's partial-revolution bias). Both angles are calibrated on the reference decoded with ffmpeg 6.1.1, FINDINGS.md 6.25 (they were -90.722 and -90.7367, from pictures ffmpeg 8 or 9 had altered). event_hand_angle_deg_eccentric is calibrated by the C++ eccentric hand model (line + once-per-revolution sin/cos term; hand fit rms 0.033 deg vs 0.216 deg, eccentricity 0.30 deg) on the same recording; the appliance uses it only when it cannot learn the angle from the flash.",
     "polar_band_fraction": [
       0.908,
       0.996

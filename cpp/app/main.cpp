@@ -12,6 +12,7 @@
 // Ctrl-C / SIGTERM stop `run` cleanly: the current state is logged and a
 // stop line is written.
 
+#include "valid/boot.hpp"
 #include "valid/gen/cli.hpp"
 #include "valid/gen/loopback.hpp"
 #include "valid/genbridge.hpp"
@@ -179,21 +180,50 @@ int cmd_run(int argc, char** argv) {
     }
     CardLog::it().to(web.get());
     const struct Quiet { ~Quiet() { CardLog::it().to(nullptr); } } quiet;   // before the page's server goes
+    if (web && cfg.panel_enabled)
+        genbridge::start_with_saved_text(cfg.output_enabled ? cfg.output_generator : cfg.inputs.front().generator, cfg.panel);
+    // The booting screen's steps: those this config has, and the built-in
+    // generator's self-calibration, which the service moves on.
+    boot::Progress boot;
+    if (cfg.network_enabled) boot.plan("network", 0.5);
+    if (cfg.output_enabled) boot.plan("output", 3);
+    for (const auto& in : cfg.inputs)   // one with its own generator renders that first
+        boot.plan("input " + std::to_string(in.index + 1), in.type == "generator" || (in.type == "st2110" && in.net_device == "sim") ? 3 : 0.5);
+    if (cfg.inputs.front().type == "generator" && cfg.mode != "GLASS") boot::plan_calibration(boot);
+    else boot.plan(std::string(boot::kPicture), 0.5);
     // Until the service runs: for pages opened from now on, and for those
     // already open.
     auto show = [&](const char* key, const std::string& text) {
         if (!web) return;
         json::Object st;
-        st.add("type", "status").add("state", "NO_INPUT").add(key, text).add("source", "st2110");
+        st.add("type", "status").add("state", "NO_INPUT").add(key, text).add("source", cfg.inputs.front().type)
+            .add_raw("boot", boot.json());
         web->set_status(st.str());
         web->publish("status", st.str());
     };
+    bool booting = true;   // over at the first error: the page shows that instead
+    // A built-in generator draws its pictures: the longest part of the start.
+    const auto drawing = [&](const std::string& key) {
+        return [&boot, &show, &booting, key, shown = 0](int done, int of) mutable {
+            if (!booting || done * 20 / of <= shown) return;   // 20 steps
+            shown = done * 20 / of;
+            boot.at(key, double(done) / of);
+            const auto text = "Drawing the generator's pictures, " + std::to_string(shown * 5 / 25 * 25) + "% done";
+            if (shown >= 5) boot.say(text);
+            show("booting", text);
+        };
+    };
+    const auto starting = [&](const std::string& what) {
+        if (!booting) return;
+        boot.say(what);
+        show("booting", what);
+    };
+    boot.say(std::string("VALID ") + service::kVersion + " started");
     // A network input that cannot open yet (a card not yet up after boot) is retried every few seconds rather
     // than ending the service; the web UI shows NO_INPUT with the reason.
     // Any other input that cannot open is a configuration error.
     bool retry_input = false;
     for (const auto& in : cfg.inputs) retry_input = retry_input || in.type == "st2110";
-    if (retry_input || cfg.output_enabled) show("booting", "Opening the card");
     // The network before the output and the inputs open, so that they start with the
     // connections they had. Ends after them.
     std::unique_ptr<service::Network> network;
@@ -205,6 +235,7 @@ int cmd_run(int argc, char** argv) {
         return service::kError;
     };
     if (cfg.network_enabled) {
+        starting("Starting the network connections");
         cfg.nmos.now_tai_ns = [] { return utc::process_clock().now_ns() + utc::kTaiMinusUtcNs; };
         cfg.nmos.clock = []() -> std::optional<nmos::PtpClock> {
             const auto* card = utc::process_clock().card();
@@ -245,12 +276,15 @@ int cmd_run(int argc, char** argv) {
     // Generator out (spec 15.3) first, so a loop through the network has signal on the wire when capture starts. Declared before
     // the inputs, so capture stops first.
     std::unique_ptr<playout::GeneratorOutput> output;
+    boot.at("network");
+    if (cfg.output_enabled) starting("Drawing the generator's pictures");
     try {
-        output = service::open_output(cfg);
+        output = service::open_output(cfg, drawing("output"));
     } catch (const std::exception& e) {
         return leave(e.what());
     }
     if (output) std::fprintf(stderr, "valid run: generator out on %s\n", output->describe().c_str());
+    boot.at("output");
     // Every configured input (dual-input analysis: two at once).
     std::vector<std::unique_ptr<source::Source>> srcs;
     auto open_input = [&]() -> bool {
@@ -259,12 +293,16 @@ int cmd_run(int argc, char** argv) {
             try {
                 srcs.clear();
                 for (const auto& in : cfg.inputs) {
+                    const std::string name = "input " + std::to_string(in.index + 1);
+                    const bool draws = in.type == "generator" || (in.type == "st2110" && in.net_device == "sim");
+                    starting(draws ? "Drawing the generator's pictures" : "Opening " + name);
                     try {
-                        srcs.push_back(service::open_source(in, &g_stop));
+                        srcs.push_back(service::open_source(in, &g_stop, drawing(name)));
                     } catch (const std::exception& e) {
                         if (cfg.inputs.size() < 2) throw;
-                        throw std::runtime_error("input " + std::to_string(in.index + 1) + ": " + e.what());
+                        throw std::runtime_error(name + ": " + e.what());
                     }
+                    boot.at(name);
                 }
                 if (!last.empty()) {
                     json::Object o;
@@ -274,6 +312,7 @@ int cmd_run(int argc, char** argv) {
                 return true;
             } catch (const std::exception& e) {
                 const std::string msg = std::string("input: ") + e.what();
+                booting = false;
                 if (msg != last) {
                     json::Object o;
                     o.add("t", service::utc_now()).add("type", "error").add("message", msg);
@@ -312,7 +351,8 @@ int cmd_run(int argc, char** argv) {
         for (auto& s : srcs) v.push_back(s.get());
         return v;
     };
-    auto sum = service::run(cfg, views(), out, g_stop, web.get(), output.get());
+    booting = false;   // an input opened again later is no start
+    auto sum = service::run(cfg, views(), out, g_stop, web.get(), output.get(), &boot);
     // A network input that fails mid-run (card removed, driver restarted)
     // is re-opened and the reader restarted, so an unattended appliance
     // comes back without a supervisor. A refused profile is final.

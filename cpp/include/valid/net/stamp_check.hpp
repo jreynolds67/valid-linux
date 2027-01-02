@@ -52,6 +52,9 @@ public:
     void reset();                              // another source, or the card's clock was set
     std::vector<std::string> take_events();
     long long moves() const { return moves_; }
+    // By how much the pictures' arrival stamps, which Latency rests on, have moved
+    // against this computer's clock, all said moves together; > 0: later than they were.
+    double stamps_moved_us() const { return stamps_moved_us_; }
 
 private:
     enum Series { HandSound, HandPicture, Sound, Picture, Apart, kSeries };
@@ -75,6 +78,7 @@ private:
     std::array<Track, kSeries> tracks_;
     std::vector<std::string> events_;
     long long moves_ = 0;
+    double stamps_moved_us_ = 0;
 };
 
 }  // namespace valid::net

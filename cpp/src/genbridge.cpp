@@ -109,6 +109,21 @@ idents::Text text_of(const gen::GeneratorConfig& cfg, const std::string& fonts_d
     return t;
 }
 
+void start_with_saved_text(gen::GeneratorConfig& cfg, const genpanel::Options& panel) {
+    std::error_code ec;
+    if (panel.text_file.empty() || !fs::exists(panel.text_file, ec)) return;
+    try {
+        const auto text = idents::load(panel.text_file, idents::font_list(panel.fonts_dir));
+        auto with = cfg;
+        with.font_path = text.font.empty() ? std::string() : (fs::path(panel.fonts_dir) / text.font).string();
+        with.text = to_gen(text);
+        with.default_idents = false;
+        const gen::Generator drawable(with);   // throws here, not when the output starts
+        cfg = std::move(with);
+    } catch (const std::exception&) {
+    }
+}
+
 genpanel::Hooks hooks(const gen::GeneratorConfig& base, gen::LiveGenerator* live, const std::string& fonts_dir) {
     genpanel::Hooks h;
     h.initial_voice = (live ? live->settings() : base).audio.voice;

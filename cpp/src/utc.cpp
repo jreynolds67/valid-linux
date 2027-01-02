@@ -87,7 +87,13 @@ constexpr double kWander = 5e-6, kStepSlackS = 0.0005;
 // one in use, or a round trip is this short, or this many came.
 constexpr double kShortTripS = 0.002;
 constexpr int kTrustReplies = 4;
-constexpr int kFastReplies = 8;
+
+// Schedule's numbers; the reasons are in utc.hpp.
+constexpr int kFastReplies = 8, kMisses = 3;
+constexpr double kFastS = 5, kCarefulS = 16;
+constexpr double kRefusedS = 64, kRefusedMostS = 1024;
+// With a time in use that is good to this, a refusal counts as a missed reply.
+constexpr double kGoodEnoughS = 0.001;
 
 double age_s(const Sample& s, std::int64_t now_ns) { return std::fabs(static_cast<double>(now_ns - s.at_ns)) / 1e9; }
 // How far off a reply's offset can be by now.
@@ -167,9 +173,10 @@ Sample query(const std::string& server, double timeout_s) {
     freeaddrinfo(res);
     if (!sent) {
         close_sock(s);
-        out.error = "send failed";
+        out.error = "cannot send to " + host;
         return out;
     }
+    out.sent = true;
     const std::int64_t deadline = t1 + static_cast<std::int64_t>(timeout_s * 1e9);
     unsigned char rep[68];
     for (;;) {
@@ -193,7 +200,8 @@ Sample query(const std::string& server, double timeout_s) {
         out.stratum = rep[1];
         if (mode != 4 || li == 3 || out.stratum == 0 || out.stratum > 15) {
             close_sock(s);
-            out.error = server + " is not synchronised";
+            out.refused = mode == 4 && out.stratum == 0 && std::memcmp(rep + 12, "RATE", 4) == 0;
+            out.error = server + (out.refused ? " refuses: it is asked too often" : " is not synchronised");
             return out;
         }
         const double a = ntp_s(t1n), b = ntp_s(get64(rep + 32)), c = ntp_s(get64(rep + 40));
@@ -207,7 +215,69 @@ Sample query(const std::string& server, double timeout_s) {
     }
 }
 
-Clock::Clock(ClockConfig cfg) : cfg_(std::move(cfg)) {
+void Schedule::set_servers(const std::string& primary, const std::string& fallback, double now_s) {
+    const Server was[2] = {servers_[0], servers_[1]};
+    for (const Which w : {Primary, Fallback}) {
+        Server s;
+        s.name = w == Primary ? primary : fallback;
+        s.due_s = now_s;
+        for (const Server& old : was)
+            if (old.name == s.name && old.refused) {
+                s.free_s = old.free_s;
+                s.refused = old.refused;
+                s.careful = true;
+                s.due_s = std::max(now_s, old.free_s);
+            }
+        servers_[w] = s;
+    }
+    // The same one twice is no fallback.
+    if (fallback == primary) servers_[Fallback] = Server{};
+    // The primary may not be asked yet.
+    on_fallback_ = servers_[Primary].due_s > now_s && !servers_[Fallback].name.empty();
+}
+
+Schedule::Which Schedule::next() const {
+    return on_fallback_ && servers_[Fallback].due_s < servers_[Primary].due_s ? Fallback : Primary;
+}
+
+void Schedule::replied(Which w, Reply r, bool at_once, double now_s) {
+    Server& s = servers_[w];
+    s.free_s = now_s + std::min(kFastS, interval_s_);
+    if (r == Reply::Good) {
+        s.missed = 0;
+        if (++s.good >= kFastReplies) {
+            s.refused = 0;
+            s.careful = false;
+        }
+        if (w == Primary) on_fallback_ = false;
+    } else {
+        ++s.missed;
+        s.careful |= r == Reply::Refused || (r == Reply::Silent && s.missed >= kMisses);
+        if (w == Primary && !on_fallback_ && !servers_[Fallback].name.empty() && (at_once || s.missed >= kMisses)) {
+            on_fallback_ = true;
+            s.good = 0;
+            Server& f = servers_[Fallback];
+            f.good = f.missed = 0;
+            f.due_s = std::max(now_s, f.free_s);
+        }
+    }
+    if (r == Reply::Refused) {
+        const double least = std::max(kRefusedS, interval_s_), most = std::max(kRefusedMostS, interval_s_);
+        s.free_s = now_s + std::min(most, std::ldexp(least, std::min(s.refused, 10)));
+        ++s.refused;
+        s.due_s = s.free_s;
+        return;
+    }
+    double wait = s.good >= kFastReplies ? interval_s_ : std::min(s.careful ? kCarefulS : kFastS, interval_s_);
+    // What never left this machine (no network yet) loads no server, so it is tried
+    // again soon, unless the other one does the work meanwhile.
+    if (s.missed >= kMisses && (r == Reply::Silent || fallback_works()))
+        wait = std::max(wait, std::min(interval_s_, std::ldexp(kFastS, std::min(s.missed - kMisses + 1, 10))));
+    s.due_s = now_s + wait;
+}
+
+Clock::Clock(ClockConfig cfg) : cfg_(std::move(cfg)), schedule_(cfg_.interval_s) {
+    schedule_.set_servers(cfg_.ntp_server, cfg_.fallback_server, static_cast<double>(system_ns()) / 1e9);
     status_.server = cfg_.ntp_server;
     status_.primary = cfg_.ntp_server;
     status_.fallback = cfg_.fallback_server;
@@ -222,7 +292,8 @@ void Clock::set_servers(const std::string& primary, const std::string& fallback)
         ++generation_;
         history_.clear();
         replies_.clear();
-        primary_fails_ = 0;
+        for (auto& e : errors_) e.clear();
+        schedule_.set_servers(primary, fallback, static_cast<double>(system_ns()) / 1e9);
         // The current correction stays until the new servers answer, so
         // the time doesn't jump back to the system clock meanwhile.
         const double delay = status_.delay_ms;
@@ -404,11 +475,11 @@ void Clock::feed(const Sample& s) {
 void Clock::feed_from(const Sample& s, const std::string& server) {
     // Each server keeps its own samples.
     if (s.ok && server != status_.server) status_.server = server;
-    status_.on_fallback = s.ok && !status_.primary.empty() && server != status_.primary;
     if (!s.ok) {
         status_.error = s.error;
         return;
     }
+    status_.on_fallback = !status_.primary.empty() && server != status_.primary;
     status_.error.clear();
     if (s.delay_s * 1000 > cfg_.max_delay_ms) {
         status_.error = "round trip too long";
@@ -464,36 +535,35 @@ void Clock::run() {
             cv_.wait_for(lk, std::chrono::seconds(1), [&] { return stop_ || generation_ != gen; });
             continue;
         }
-        const int fails_before = primary_fails_;
-        const bool ever_synced = status_.checked_ns != 0;
-        lk.unlock();
-        // The primary every time; the fallback only when it fails.
-        Sample s = query(primary, timeout);
-        std::string used = primary;
-        const int fails = s.ok ? 0 : fails_before + 1;
-        // The fallback only once the primary has missed 3 replies in a row
-        // (or before any sync): one dropped UDP reply is no reason to move.
-        if (!s.ok && !fallback.empty() && (fails >= 3 || !ever_synced)) {
-            Sample f = query(fallback, timeout);
-            if (f.ok) {
-                s = f;
-                used = fallback;
-            } else {
-                s.error = primary + ": " + s.error + "; " + fallback + ": " + f.error;
-            }
-        }
-        lk.lock();
-        if (generation_ != gen) continue;   // servers changed meanwhile: ask the new ones
-        primary_fails_ = fails;
-        feed_from(s, used);
         follow_os();   // until the first reply
         choose(system_ns());
-        // Every 5 s (NIST refuses clients asking more often than every 4 s)
-        // until 8 good replies are in, so the shortest round trip among them
-        // (the one used, and what the clock quality is scored on) is found
-        // within a minute of a start or a server change; then every interval.
-        const double wait = replies_[used] >= kFastReplies ? cfg_.interval_s : std::min(5.0, cfg_.interval_s);
-        cv_.wait_for(lk, std::chrono::duration<double>(wait), [&] { return stop_ || generation_ != gen; });
+        const double left = schedule_.next_s() - static_cast<double>(system_ns()) / 1e9;
+        if (left > 0) {
+            // Meanwhile often enough for follow_os(), and for choose().
+            const double most = from_ == From::Os ? 1.0 : cfg_.interval_s;
+            cv_.wait_for(lk, std::chrono::duration<double>(std::min(left, most)), [&] { return stop_ || generation_ != gen; });
+            continue;
+        }
+        const auto which = schedule_.next();
+        const std::string& server = which == Schedule::Primary ? primary : fallback;
+        lk.unlock();
+        Sample s = query(server, timeout);
+        lk.lock();
+        const std::int64_t now = system_ns();
+        using Reply = Schedule::Reply;
+        const Reply r = s.ok ? Reply::Good : s.refused ? Reply::Refused : s.sent ? Reply::Silent : Reply::NotSent;
+        if (generation_ != gen) continue;   // servers changed meanwhile: ask the new ones
+        const bool no_time = status_.checked_ns == 0;
+        schedule_.replied(which, r, no_time || (s.refused && ntp_error_s(now) > kGoodEnoughS), static_cast<double>(now) / 1e9);
+        errors_[which] = s.error;
+        if (s.ok && which == Schedule::Primary) errors_[Schedule::Fallback].clear();
+        if (!s.ok) {
+            // While the other one does the work, its failure is nothing to report.
+            if (schedule_.fallback_works()) continue;
+            s.error = errors_[Schedule::Primary];
+            if (!errors_[Schedule::Fallback].empty()) s.error += (s.error.empty() ? "" : "; ") + errors_[Schedule::Fallback];
+        }
+        feed_from(s, server);
     }
 }
 

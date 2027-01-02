@@ -50,8 +50,8 @@ int main(int argc, char** argv) {
     const auto p = profile::load((dir / "valid8_720p5994.json").string());
     expect(p.raster_width == 1280 && p.raster_height == 720 && p.fps && std::abs(*p.fps - 59.9401) < 1e-9,
            "declares 1280x720 @ 59.9401");
-    expect(p.event_hand_angle_deg && std::abs(*p.event_hand_angle_deg + 90.7367) < 1e-9 && !p.event_angle_line_model,
-           "event angle -90.7367, eccentric model");
+    expect(p.event_hand_angle_deg && std::abs(*p.event_hand_angle_deg + 90.7323) < 1e-9 && !p.event_angle_line_model,
+           "event angle -90.7323, eccentric model");
     expect(p.left_gate_lead_samples == 1 && p.channels == 16 && p.cycle_period_s == 4.004, "lead 1, 16 legs, 4.004 s");
 
     std::printf("format guard\n");

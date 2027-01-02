@@ -480,11 +480,15 @@ FeatureExtractor::FeatureExtractor(const ClockGeometry& g, PolarBand band) : wid
                 const int band = static_cast<int>((y - g.center_y + 0.50 * g.ring_radius) / g.ring_radius * (kFlashStrips / 2));
                 pie_strip_.push_back(static_cast<std::uint16_t>(2 * std::clamp(band, 0, kFlashStrips / 2 - 1) + (x > g.center_x)));
             }
-            if (d > 1.20 * g.ring_radius && d < 1.8 * g.ring_radius) surround_index_.push_back(y * g.width + x);
+            if (d > 1.20 * g.ring_radius && d < 1.8 * g.ring_radius) {
+                const double turn = (std::atan2(y - g.center_y, x - g.center_x) + kPi) / (2 * kPi);
+                surround_index_[std::clamp(static_cast<int>(turn * kSurroundSectors), 0, kSurroundSectors - 1)].push_back(y * g.width + x);
+            }
         }
 }
 
-double FeatureExtractor::extract(const Frame& f, std::span<float> polar_out, std::span<float> strips_out) const {
+double FeatureExtractor::extract(const Frame& f, std::span<float> polar_out, std::span<float> strips_out, double* disc_out,
+                                 std::span<float> sectors_out) const {
     auto px = [&](std::int32_t idx) {
         return f.data[(idx / width_) * f.stride + (idx % width_)];
     };
@@ -497,9 +501,18 @@ double FeatureExtractor::extract(const Frame& f, std::span<float> polar_out, std
     std::array<long long, kFlashStrips> strip{};
     for (std::size_t k = 0; k < pie_index_.size(); ++k) strip[pie_strip_[k]] += px(pie_index_[k]);
     for (const long long s : strip) dark += s;
-    for (auto i : surround_index_) ref += px(i);
-    const double ref_mean = surround_index_.empty() ? 0.0 : static_cast<double>(ref) / surround_index_.size();
+    std::size_t around = 0;
+    for (std::size_t k = 0; k < kSurroundSectors; ++k) {
+        long long sum = 0;
+        for (auto i : surround_index_[k]) sum += px(i);
+        ref += sum;
+        around += surround_index_[k].size();
+        if (sectors_out.size() == kSurroundSectors)
+            sectors_out[k] = surround_index_[k].empty() ? 0.0f : static_cast<float>(static_cast<double>(sum) / static_cast<double>(surround_index_[k].size()));
+    }
+    const double ref_mean = around == 0 ? 0.0 : static_cast<double>(ref) / static_cast<double>(around);
     const double dark_mean = pie_index_.empty() ? 0.0 : static_cast<double>(dark) / pie_index_.size();
+    if (disc_out) *disc_out = dark_mean;
     if (strips_out.size() == strip.size())
         for (std::size_t k = 0; k < strip.size(); ++k)
             strips_out[k] = ref_mean > 0 ? static_cast<float>(static_cast<double>(strip[k]) / static_cast<double>(pie_index_.size()) / ref_mean)
@@ -507,14 +520,23 @@ double FeatureExtractor::extract(const Frame& f, std::span<float> polar_out, std
     return ref_mean > 0 ? dark_mean / ref_mean : kNaN;
 }
 
-std::vector<FlashEvent> detect_flashes(std::span<const double> metric, double min_prominence) {
+std::vector<FlashEvent> detect_flashes(std::span<const double> metric, double min_prominence, std::span<const double> disc) {
     std::vector<double> finite;
     for (double v : metric) if (std::isfinite(v)) finite.push_back(v);
     if (finite.empty()) return {};
     const double baseline = dsp::median(finite);
+    // The median of the pictures round each: as many at the ends of the window
+    // as in its middle.
+    const auto level_of = [](std::span<const double> v, std::size_t i) {
+        const std::size_t n = std::min(v.size(), 2 * kFlashLevelFrames + 1);
+        const std::size_t a = std::min(i > kFlashLevelFrames ? i - kFlashLevelFrames : 0, v.size() - n);
+        std::vector<double> near;
+        for (std::size_t j = a; j < a + n; ++j) if (std::isfinite(v[j])) near.push_back(v[j]);
+        return near.empty() ? kNaN : dsp::median(near);
+    };
     std::vector<double> depth(metric.size());
     for (std::size_t i = 0; i < metric.size(); ++i) {
-        const double d = baseline - metric[i];
+        const double d = level_of(metric, i) - metric[i];
         depth[i] = std::isnan(d) ? 0.0 : d;
     }
     const double med = dsp::median(depth);
@@ -531,6 +553,49 @@ std::vector<FlashEvent> detect_flashes(std::span<const double> metric, double mi
 
     std::vector<std::size_t> cand;
     for (std::size_t i = 0; i < depth.size(); ++i) if (depth[i] > threshold) cand.push_back(i);
+
+    // Is `v` the same before a flash and after it? A fine ripple is the noise's,
+    // the rest a change. The flash's own edges, half its width each side, are
+    // not looked at. Two pictures are taken together: an older card's are
+    // brighter and darker in turn, by more than this allows (Old Valid.mov).
+    const auto steady = [](std::span<const double> v, std::size_t first, std::size_t last, double most_ripple) {
+        constexpr std::size_t kLook = 10;
+        const std::size_t edge = (last - first) / 2;
+        std::vector<double> near;
+        const auto pair = [&](std::size_t i) {
+            if (const double m = 0.5 * (v[i] + v[i + 1]); std::isfinite(m)) near.push_back(m);
+        };
+        for (std::size_t i = first > edge + kLook ? first - edge - kLook : 0; i + edge + 1 < first; ++i) pair(i);
+        for (std::size_t i = last + edge + 1; i + 1 < std::min(v.size(), last + edge + 1 + kLook); ++i) pair(i);
+        if (near.size() < 2) return true;
+        const auto [least, most] = std::minmax_element(near.begin(), near.end());
+        return *most - *least < most_ripple;
+    };
+
+    // The dip in the inner disc itself that is deepest in these pictures, as a
+    // part of its level. It can reach past them: text round the clock hides a
+    // part of the ratio's.
+    const auto in_disc = [&](std::size_t first, std::size_t last) {
+        const auto dip = [&](std::size_t i) {
+            const double l = level_of(disc, i);
+            return l > 0 ? std::max(0.0, 1.0 - disc[i] / l) : 0.0;
+        };
+        std::size_t core = first;
+        double deepest = 0;
+        for (std::size_t i = first; i <= last; ++i)
+            if (const double d = dip(i); d > deepest) { deepest = d; core = i; }
+        std::size_t lo = core, hi = core;
+        while (lo > 0 && dip(lo - 1) > min_prominence * deepest) --lo;
+        while (hi + 1 < disc.size() && dip(hi + 1) > min_prominence * deepest) ++hi;
+        FlashEvent e{kNaN, deepest, static_cast<double>(hi - lo + 1), lo >= 2 ? lo - 2 : 0, std::min(disc.size() - 1, hi + 2), true};
+        double sw = 0, swx = 0;
+        for (std::size_t i = e.first; i <= e.last; ++i) {
+            sw += dip(i);
+            swx += dip(i) * static_cast<double>(i);
+        }
+        if (sw > 0) e.vertex_frame = swx / sw;
+        return e;
+    };
 
     std::vector<FlashEvent> events;
     std::size_t g0 = 0;
@@ -552,13 +617,72 @@ std::vector<FlashEvent> detect_flashes(std::span<const double> metric, double mi
                     sw += wt;
                     swx += wt * static_cast<double>(i);
                 }
-                if (sw > 0)
-                    events.push_back({swx / sw, depth[core] / baseline, static_cast<double>(hi - lo + 1), w_lo, w_hi});
+                if (sw > 0) {
+                    FlashEvent e{swx / sw, depth[core] / baseline, static_cast<double>(hi - lo + 1), w_lo, w_hi};
+                    bool good = steady(metric, w_lo, w_hi, std::max(kFlashSteady * depth[core], 6.0 * noise));
+                    if (disc.size() == metric.size()) {
+                        const auto own = in_disc(w_lo, w_hi);
+                        const double rel_noise = noise / baseline;
+                        if (good) {
+                            good = own.depth >= kFlashDiscPart * e.depth &&
+                                   std::abs(own.vertex_frame - e.vertex_frame) <= std::max(kFlashSameFrames, 3.0 * rel_noise / e.depth);
+                        } else if (own.depth >= kFlashDiscPart * e.depth) {
+                            e = own;
+                            good = std::isfinite(own.vertex_frame) &&
+                                   steady(disc, own.first, own.last, std::max(kFlashSteady * own.depth, 6.0 * rel_noise) * level_of(disc, core));
+                        }
+                    }
+                    // Two parts of one flash, each timed on the disc, are one.
+                    if (good && e.from_disc && !events.empty() && e.first <= events.back().last) good = false;
+                    if (good) events.push_back(e);
+                }
             }
         }
         g0 = g1 + 1;
     }
     return events;
+}
+
+std::vector<double> steady_surround(std::span<const float> sectors) {
+    constexpr std::size_t S = kSurroundSectors;
+    constexpr double kOwnChange = 0.01;     // of its level: more than this and something moves in it
+    constexpr double kOverNoise = 3.0;      // times what the sectors usually change alone: noise moves all of them
+    constexpr std::size_t kLeastKept = S / 3;
+    const std::size_t n = sectors.size() / S;
+    if (n < 2) return {};
+    // Each as a part of its own usual level, so that what they have in common
+    // (a fade, a change of gain) can be told from what one does alone.
+    std::vector<double> x(n * S), v(n), common(n);
+    std::array<double, S> usual{};
+    for (std::size_t k = 0; k < S; ++k) {
+        for (std::size_t i = 0; i < n; ++i) v[i] = sectors[i * S + k];
+        usual[k] = dsp::median(v);
+        for (std::size_t i = 0; i < n; ++i) x[i * S + k] = usual[k] > 0 ? v[i] / usual[k] : 0.0;
+    }
+    for (std::size_t i = 0; i < n; ++i)
+        common[i] = dsp::median(std::vector<double>(x.begin() + static_cast<std::ptrdiff_t>(i * S), x.begin() + static_cast<std::ptrdiff_t>((i + 1) * S)));
+    // Its 5 % highest and lowest pictures do not count: the line that crosses
+    // the picture in the flash is no reason to leave a sector out.
+    const std::size_t edge = n / 20;
+    std::array<double, S> own{};
+    for (std::size_t k = 0; k < S; ++k) {
+        for (std::size_t i = 0; i < n; ++i) v[i] = common[i] > 0 ? x[i * S + k] / common[i] : 1.0;
+        std::sort(v.begin(), v.end());
+        own[k] = v[n - 1 - edge] - v[edge];
+    }
+    const double limit = std::max(kOwnChange, kOverNoise * dsp::median(std::vector<double>(own.begin(), own.end())));
+    std::vector<std::size_t> kept;
+    for (std::size_t k = 0; k < S; ++k)
+        if (usual[k] > 0 && own[k] < limit) kept.push_back(k);
+    if (kept.size() == S || kept.size() < kLeastKept) return {};
+    std::vector<double> out(n);
+    double level = 0;
+    for (const std::size_t k : kept) level += usual[k];
+    for (std::size_t i = 0; i < n; ++i) {
+        for (const std::size_t k : kept) out[i] += x[i * S + k];
+        out[i] *= level / static_cast<double>(kept.size() * kept.size());
+    }
+    return out;
 }
 
 double flash_vertex(const FlashEvent& e, std::span<const float> strips) {
@@ -830,6 +954,12 @@ HandFit hand_epochs_from_polar(const Polar& polar, double fps, double event_angl
     out.rate_deg_per_frame = f->slope;
     out.eccentricity_deg = std::hypot(f->ecc_sin, f->ecc_cos);
     if (std::abs(f->slope) < 1e-9) return out;
+    if (std::abs(f->slope) * (f->x.back() - f->x.front()) >= 360.0) {
+        std::vector<double> kx, kr;
+        for (std::size_t i = 0; i < f->x.size(); ++i)
+            if (f->keep[i]) { kx.push_back(f->x[i]); kr.push_back(f->y[i] - f->model(i)); }
+        out.slip_deg = std::abs(dsp::polyfit1(kx, kr).slope) * (f->x.back() - f->x.front());
+    }
 
     const double last = static_cast<double>(polar.frames) - 1;
     const long long support = static_cast<long long>(std::lround(support_s * fps));

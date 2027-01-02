@@ -732,6 +732,10 @@ the two labels appear once, during the clock search. In 106 pictures saved
 later the title did not change at all. Without a saved text nothing changes, so
 a test without one does not show the fault.
 
+Since 2027-01-01 the output starts with the saved text already in its picture
+(`genbridge::start_with_saved_text`), so nothing changes after the start. Text
+that cannot be drawn is left out, and the page says why, as before.
+
 **Other picture faults** were tried without the card (20 kinds: fields skipped,
 repeated or swapped, pictures shifted, black or grey). One black or half black
 picture still moves the circle by up to 6 px, which the hand band then takes up.
@@ -793,6 +797,220 @@ anew from this clock instead of being left up to 0.2 ms off.
 counter 80 ppm off PTP gives UTC within 0.01 µs of the simulated truth. Lost
 PTP, a stepping clock, a silent or changed grandmaster and a wrong domain are
 each noticed.
+
+## 6.25 The reference reading moved with the ffmpeg version (2027-01-01)
+
+The frozen Python reference read the 720p clip at +0.5049 ms on the Ubuntu PC
+against the +0.4546 ms in these documents. VALID read +0.4562 ms. Measured on
+the same clip, decoded as `filemode` does:
+
+| ffmpeg | luma against the file's own (Y' scaled to 0-255) | Python, profile angle -90.722 | Python, angle from this clip's flash |
+|---|---|---|---|
+| 6.1.1 | within 1 step | +0.5049 ms | +0.4563 ms, at -90.7176 |
+| 7.1.1 | within 1 step, clean-aperture border black | +0.5091 ms | +0.4563 ms, at -90.7173 |
+| 9.0.2, Intel | up to about 40 steps off | +0.4412 ms | +0.4563 ms, at -90.7234 |
+| 8 or 9, ARM | up to about 40 steps off | +0.4546 ms | |
+
+- **Cause.** From version 8 on, ffmpeg converts to gray through another colour
+  matrix (the fault `FileSource` avoids with `setparams`, 6.7; the frozen
+  Python does not). That changes the drawn hand's luma and so the angle read
+  from it, by about 0.006 deg, which is 0.06 ms.
+- **The documented value came from such pictures.** The first 3 pictures stored
+  with the original vectors are equal, in every pixel, to what ffmpeg 8.0.1,
+  8.1.2 and 9.0.2 give on ARM. The profile's line-model angle belonged to those
+  pictures. Used on correct ones, it is off by 0.05 ms.
+- **The same version differs between Intel and ARM** from version 8 on. 6.1.1
+  gives the same 240 pictures on both.
+- **Now.** `export_vectors.py` decodes the reference with ffmpeg 6.1.1 only, and
+  checks the pictures by checksum. `event_hand_angle_deg` is calibrated on them:
+  -90.7176. Python reads +0.4560 ms, and VALID's largest difference from it over
+  all cycles falls from 0.0488 to 0.0005 ms (limit 0.05, unchanged). VALID does
+  not use this angle, and its reading is +0.4562 ms before and after, with 6.1.1
+  and with 9.0.2.
+
+The +0.4546 ms elsewhere in these documents is the earlier value.
+
+**VALID's fallback angle** (`event_hand_angle_deg_eccentric`), used only while
+the flash teaches no angle, came from the same altered pictures. It is now
+-90.7323 (was -90.7367), at 720p and at 1080p. Live loop from raw pixels decoded
+with 6.1.1; "no flash" means the clock's interior was held still:
+
+| Picture | With the flash | Angle learned from it | No flash, -90.7367 (old) | No flash, -90.7323 |
+|---|---|---|---|---|
+| 720p reference | +0.4563 ms | -90.7321 | +0.5068 ms | +0.4579 ms |
+| upscaled to 1080p, bilinear | +0.4563 ms | -90.7310 | +0.5207 ms | +0.4717 ms |
+| upscaled to 1080p, bicubic | +0.4563 ms | -90.7359 | +0.4652 ms | +0.4163 ms |
+| upscaled to 1080p, Lanczos | +0.4563 ms | -90.7380 | +0.4414 ms | +0.3925 ms |
+
+- **The raster does not matter.** VALID's own generator, drawn natively, gives
+  -90.7466 at 720p and -90.7476 at 1080p: 0.001 deg, 0.01 ms.
+- **Sharpening does.** Bicubic and Lanczos scaling overshoot at the hand's edge,
+  which moves the edge that is tracked by up to 0.006 deg. Bilinear does not
+  overshoot and stays within 0.001 deg of the 720p clip.
+- With the flash the reading is the same in every case: the angle is learned
+  from the same picture, so the shift cancels. Without it, a sharpened picture
+  or another drawing of the clock (the generator: 0.015 deg, 0.16 ms) is read
+  that much off.
+
+## 6.26 The clock was 23 ms off after a quick restart (2027-01-01)
+
+**What was seen.** VALID was restarted by its installer. The main time server did
+not answer, the fallback did, and for about 12 s VALID's time was 23 ms off. That
+touches Latency and the times shown and sent, not lip sync.
+
+**Cause.** Two things together. The server limits how often one machine may ask,
+and the two starts asked it twice within 0.3 s. It answers that with `RATE`, which
+VALID took for "not synchronised" and tried again every 6 s. By ntpd's rule
+(4.2.8p15, `ntp_monitor.c`) it goes on refusing at that pace: it wants 17 s of
+silence first. That this server runs ntpd is an assumption; its answers fit. The
+fallback's first reply then took 46 ms, so it could be wrong by 23 ms, and the
+fallback was asked again only after the main server had missed three times. Why
+that one reply was slow is not known.
+
+**Fix.** `utc::Schedule` decides when each server is asked. One that says `RATE`
+is left alone for 64 s, longer each time it says so again. One that stays silent
+is asked less and less often, since it may be limiting too. The fallback is asked
+every 5 s from its first reply on, whatever the main server does. Not sooner:
+NIST refuses clients that ask more often than every 4 s. One refusal while the
+time in use is good to 1 ms moves nothing, as with one lost reply.
+
+**Checked** in `test_utc`: ntpd's rule replayed over two hours, and a refusal
+followed by a 46 ms reply, which is put right after 5 s. Against a real ntpd
+4.2.8p15 that had just been asked, the version before this got no time from it in
+the 76 s watched; this one was back on it after 64 s. Not yet tried against the server it was
+seen with.
+
+## 6.27 Text round the clock read as the flash (2027-01-01)
+
+**What was seen.** VALID reading its own output, with saved text lines: about
+15 s after a start one cycle read -354.66 ms on all 16 channels, LOCKED, and
+the next one -0.01 again. The hand fit was 15 to 21 degrees off in between.
+
+**Cause.** The flash is found as a dip in the ratio of the clock's inner disc to
+the picture from 1.2 to 1.8 ring radii round it, below ONE level for the whole
+window of up to 16 s. Saved text goes on air some seconds after a start
+(6.18), and where it reaches into that part of the picture the ratio changes for
+good: a dip without an end, or one that swallows the real flash.
+
+1. The false flash was 4.366 s after the real one before it. Anything within
+   25 % of 4.004 s was taken for the length of a cycle, so the cycle was wrong.
+2. With a wrong cycle the line through the hand's angles fits no more, and the
+   epoch was then taken from the flash alone: the same false flash.
+3. LOCKED counted cycles. How well the hand fitted was shown, not checked.
+
+Any source can do this. Simulated captions that come and go near the clock gave
+LOCKED readings of typically 3 to 470 ms, once 1.5 s. Text farther out than 1.8
+radii did nothing.
+
+**Fix.**
+
+- Each picture's level is the median of the 61 round it. Text that comes or goes
+  moves the level with it.
+- The flash must darken the inner disc itself, and have its middle at the same
+  time there as in the ratio (0.02 pictures). Text round the clock moves only
+  the ratio, a change of brightness mostly the disc.
+- Where the ratio is not the same before and after a flash, the flash is timed
+  on the disc alone if that is steady, else left out.
+- The length of a cycle comes from flashes that find the hand at the same angle.
+- LOCKED needs both readings of the clock: a flash within a picture of where the
+  hand puts it, in the last five cycles, and a hand that keeps the pace of the
+  flashes (0.5 degrees over the window). Otherwise the value is shown, not LOCKED.
+  A signal without a hand is read from its flash, LOCKED, as before.
+
+**Ruled out:** the inner disc alone, without the ratio. A picture that gets 20 %
+darker then reads 364 ms off.
+
+**Checked** in `test_text_near_clock`, with a 720p generator picture: text that
+comes, goes, blinks or counts, text on the disc, a fade and a step in
+brightness all read within 0.02 ms. Before, five of the first nine cases were run, and
+each failed. Very large text blinking once a second can hide the flash often
+enough that LOCKED goes; the values stay right.
+
+**An older card, caught before the merge.** The first version stopped reading
+`media/Old Valid.mov`, which has no hand, a shallow flash (0.088) and a
+brightness that differs by 0.0018 of the ratio on every other picture. That was
+taken for a change beside each flash. Two pictures are now taken together when
+a flash's surroundings are checked. The case `flicker` has such a signal and
+fails on the first version.
+Read again with the fix: 85 readings, 81 LOCKED, each within 0.0001 ms of the
+version before this work; no reading of any recording changed its status.
+
+One line of the first version moved a compressed 1080p recording by up to
+0.0053 ms: a flash timed again without its damaged strips took its level from
+the pictures just round it, not from the whole window. No test needed that, and
+with the line as it was the recording reads exactly as before, so it was put back.
+
+**Processing in the chain.** Gamma 0.5 to 2, sharpening, softening, half the
+contrast with raised black, and crushed black with clipped white leave readings
+and LOCKED as they were, with a hand (`processed`) and with the flash alone
+(`processed_flash`). A picture in which nothing moves round the clock from the
+start gave no readings at all, before this work too: see 6.28.
+
+## 6.28 A running timecode, a moved picture, a flash without a circle (2027-01-01)
+
+Found in a review of how the flash and the circle are read. Errors are against a
+720p generator picture with its true offset of 0.
+
+**A timecode that runs all the time beside the clock** read up to 11.1 ms wrong,
+LOCKED, before 6.27 and up to 3.8 ms after it, where its digits began 1.05 to 1.7
+ring radii from the centre. From 1.85 radii on it did nothing. *Cause:* the digits
+change the level round the clock in every picture. That counts as the picture's
+noise, and the limits of 6.27 widen with the noise: 15 times for "the same before
+and after the flash", 8 times for "the same middle". *Fix:* the picture round the
+clock is split into 36 sectors. What they have in common (a fade) is taken out,
+and a sector that still changes by more than 1 %, and by more than three times
+what the sectors usually do (noise), is left out of the level (`steady_surround`). With fewer than 12 left, all are used, as before. The same
+timecodes now read within 0.04 ms.
+
+**A picture that moved by 10 to 20 % of the ring radius while it was read was
+never read again.** *Cause:* the hand is then where it is looked for during half
+of each turn only. Each change was taken for a cut to another picture, and each
+cut put off the search for the clock by a cycle. *Fix:* cut after cut with
+nothing read between them puts it off no more. Reading goes on about 20 s after
+the move.
+
+**The centre area.** At a start the clock was looked for up to 25 % of the ring
+radius off the centre, later anywhere. Now it is 20 % in both (Jack, Jan 1 2027),
+with 2 % more for the search's own error. Farther out nothing is read, the flash
+neither, and the log says that the picture is off centre.
+
+**A flash without a circle** was not found at a start, because the clock is found
+by what turns. *Fix:* once that search has failed, the flash is looked for where
+the profile has the clock: three in a row, evenly apart (20 ms) and within 25 % of
+the 4 s cycle. The generator's circle modes Off and Bounce are now read from
+their flash.
+
+**Known limits.** A noise reducer or converter that mixes pictures moves flash
+and hand, and gamma after one that mixes moves the flash by about 0.3 ms. The
+hand's angle is taught by the flash, so the hand confirms that the flash repeats
+where it should, not that its first place was right.
+
+Tests: `test_clock_place`, and `timecode` in `test_text_near_clock`.
+
+## 6.29 Latency can be wrong at 5/5 (2027-01-01)
+
+The score is the clocks' own word: PTP that is locked gives 5/5, also when the
+grandmaster's time is wrong. On simulated clocks Latency then read 3 ms or 1 s
+off at 5/5, and the time server's disagreement was only logged beyond 0.5 s.
+
+**From reading the card driver** (DPDK 26.07, `ice_rxtx.c`), not seen on a card:
+it makes 64 bits of a packet's 32 bit arrival time by adding 2^32 ns whenever one
+is smaller than the last. MTL sets the card's clock back at each PTP measurement
+if it runs fast. A step back longer than the gap between two packets then puts all
+stamps of that queue 4.29 s ahead, until nothing came for 4 ms. VALID replaces such
+a stamp by the moment the picture's last packet was handed over, so Latency reads
+about 16 ms too long at 1080p59.94. The driver's lines on a simulated clock did so.
+Jack decided to leave driver and fallback alone until the card shows it. The sign
+of it there is `network.stamps_replaced` in the status.
+
+**What is done:** the score is unchanged, and an alert says such faults beside it
+(`valid/latency_alert.hpp`).
+
+**A step back of the card's clock** made Latency read low by the step for more than
+10 s, in 7 of 9 simulated runs with 5 ms. VALID forgets the arrivals when it
+notices the step, but pictures stamped before that could still be waiting to be
+read, by up to 0.2 s, and the earliest arrival counts for 10 s. Pictures that
+arrived before VALID noticed are now left out. Simulated clocks only.
 
 ## 7. Not yet verified
 

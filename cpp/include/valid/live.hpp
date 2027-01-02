@@ -279,6 +279,8 @@ private:
         double t;
         double flash;
         std::vector<float> polar, strips;   // strips: of the flash, empty when only features are pushed
+        double disc = 0;                    // the inner disc's luma, 0 when only features are pushed
+        std::vector<float> sectors{};       // the picture round the clock, empty when only features are pushed
     };
 
     struct Channel {
@@ -332,6 +334,7 @@ private:
         int f0_unclassified = 0;        // passes in a row an unclassified f0 held little of the energy
         bool stepped = false;           // window restarted by a step
         bool doubted = false;           // ...a big one after a picture cut: LOCKED from the second cycle on
+        bool unsure = false;            // the last cycle's picture time is not sure (unsure_video_): not LOCKED
         bool mono_sum = false;          // dips, not breaks: legs mixed (spec 6.3)
         int dip_run = 0;                // gaps in a row that were dips, not breaks
         double mono_checked = -1e300;   // stream time of the last mono-sum check
@@ -364,14 +367,14 @@ private:
 
     void reset_measurement(const std::string& why, double t_s);
     // One frame of clock acquisition (motion map, QR boxes kept out); every
-    // kAcquireFrames a located, plausible clock, else nullopt. anywhere: see
-    // implausible_clock.
+    // kAcquireFrames a located, plausible clock, else nullopt.
     video::ClockGeometry snap_to_ring(const video::Frame& f, const video::ClockGeometry& g, double t_s);
-    std::optional<video::ClockGeometry> locate_step(const video::Frame& f, double t_s, bool anywhere);
+    std::optional<video::ClockGeometry> locate_step(const video::Frame& f, double t_s);
     // Forget the picture's timing (a moved clock); audio state is kept.
     void drop_video(double t_s);
     void video_clock(double t_s);
-    void video_feature(double flash, std::span<const float> polar, std::span<const float> strips, double t_s);
+    void video_feature(double flash, std::span<const float> polar, std::span<const float> strips, double disc,
+                       std::span<const float> sectors, double t_s);
     void maybe_analyze(bool final);
     void analyze_video(bool final);
     struct ChannelOutput {
@@ -385,8 +388,8 @@ private:
     void emit(double t, std::string text);
     // Why a located clock cannot be the VALID clock (off the picture, or
     // far from the profile's geometry); nullopt when plausible.
-    // anywhere: skip the profile's centre (re-locating a moved clock).
-    std::optional<std::string> implausible_clock(const video::ClockGeometry& g, bool anywhere = false) const;
+    // off_center: set when its place alone is wrong.
+    std::optional<std::string> implausible_clock(const video::ClockGeometry& g, bool* off_center = nullptr) const;
     void coherence(Snapshot& s) const;
     // Coherence reference (see CoherenceRef): tone timing of channel a
     // minus channel b, samples, median over shared cycles.
@@ -426,6 +429,16 @@ private:
     std::optional<video::FeatureExtractor> extractor_;
     std::optional<video::PolarBand> band_;
     bool acquire_failed_ = false;        // "clock not found" already reported
+    // A signal whose circle is missing or does not turn has nothing that moves
+    // but the flash: once the search has failed, the flash is looked for where
+    // the profile has the clock (FINDINGS 6.28).
+    bool flash_step(const video::Frame& f, double t_s);
+    std::optional<video::FeatureExtractor> flash_extractor_;
+    struct FlashPicture { double t = 0, flash = 0, disc = 0; std::vector<float> sectors; };
+    std::deque<FlashPicture> flash_pictures_;
+    double flash_looked_t_ = -1e300;
+    bool off_center_ = false;            // the clock is in the picture, but outside the centre area
+    bool found_by_flash_ = false;        // geom_ is the profile's, not seen in the picture
     // Stream time of the last window that gave hand epochs (NaN: none yet
     // since running began); long without one, the clock is looked for again.
     double hand_good_t_ = NAN;
@@ -439,9 +452,15 @@ private:
     // window: every channel pairs a cycle with the same video epoch (else
     // the two legs of a pair could see different window fits).
     std::deque<double> paired_video_;
+    // Those of paired_video_ the clock hand and the flash did not agree on
+    // when they were taken: shown, but not LOCKED. Taken anew when they agree.
+    std::deque<double> unsure_video_;
+    double agreed_t_ = -1e300;           // the newest flash that fell where the hand says it should
+    bool read_since_cut_ = true;         // the clock has been read since video_cut_
     double video_cut_ = -1e300;  // stream time of the last picture cut (analyze_video)
     std::deque<double> flash_times_;     // absolute, deduplicated
     std::deque<double> flash_intervals_;
+    std::optional<double> period_flash_;  // the newest flash a cycle's length was taken to
     std::optional<double> event_angle_, hand_rms_;
     // Event angles calibrated from the flash, one per window that saw a new
     // flash (newest last; see analyze_video).

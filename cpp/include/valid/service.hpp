@@ -102,10 +102,12 @@
 // calibration store has an entry for this mode, format and source class.
 #pragma once
 
+#include "valid/boot.hpp"
 #include "valid/calibration.hpp"
 #include "valid/playout/generator_output.hpp"
 #include "valid/genpanel.hpp"
 #include "valid/live.hpp"
+#include "valid/latency_alert.hpp"
 #include "valid/net/card.hpp"
 #include "valid/net/stamp_check.hpp"
 #include "valid/net/route.hpp"
@@ -118,6 +120,7 @@
 
 #include <array>
 #include <atomic>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -189,6 +192,7 @@ struct Config {
     std::shared_ptr<net::SendFormat> send_format;   // what the output is to send by, when the page changes it too
     // "network.ptp": the network card's clock (valid/ptp.hpp); empty device: none.
     std::string ptp_device;
+    double latency_alert_ms = latency::kAlertMs;   // "network.latency_alert_ms" (valid/latency_alert.hpp)
     ptp::Settings ptp;
     int timecode_jam_min = 0;   // timecode::set_process_jam at the start
 
@@ -223,12 +227,15 @@ Config load_config(const std::string& path);
 // to keep off its processors is started. Throws std::runtime_error.
 void open_card(Config& cfg, std::function<void(const std::string&)> log);
 
-std::unique_ptr<source::Source> open_source(const InputConfig& in, const std::atomic<bool>* stop);
+// `drawn`, here and below: how far a built-in generator is with drawing its
+// pictures, the longest part of the start (for the booting screen).
+std::unique_ptr<source::Source> open_source(const InputConfig& in, const std::atomic<bool>* stop,
+                                            const std::function<void(int, int)>& drawn = {});
 // Input 1.
 std::unique_ptr<source::Source> open_source(const Config& cfg, const std::atomic<bool>* stop);
 // The configured generator output, started; nullptr if none. Throws
 // std::runtime_error naming the device or setting the card refused.
-std::unique_ptr<playout::GeneratorOutput> open_output(const Config& cfg);
+std::unique_ptr<playout::GeneratorOutput> open_output(const Config& cfg, const std::function<void(int, int)>& drawn = {});
 
 enum ExitCode { kOk = 0, kError = 1, kUsage = 2, kRefused = 3 };
 
@@ -246,9 +253,11 @@ struct Summary {
 // `srcs` are the configured inputs, in order (one per cfg.inputs entry).
 // With more than one, every log line from an input carries "input" (1-based)
 // and its events say which input; the run ends when every input has ended.
+// `boot`, when given, is the page's booting screen: up until the first
+// picture is in, and until the built-in generator has calibrated itself.
 Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const std::vector<std::ostream*>& out,
             const std::atomic<bool>& stop, web::Server* web = nullptr,
-            const playout::GeneratorOutput* output = nullptr);
+            const playout::GeneratorOutput* output = nullptr, boot::Progress* boot = nullptr);
 Summary run(const Config& cfg, source::Source& src, const std::vector<std::ostream*>& out,
             const std::atomic<bool>& stop, web::Server* web = nullptr,
             const playout::GeneratorOutput* output = nullptr);

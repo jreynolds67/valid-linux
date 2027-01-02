@@ -1,6 +1,7 @@
-// One `valid run` at a time on a Windows PC (Jack, Dec 22): the appliance
-// has the resources for one, and a second one makes both drop frames.
-// Elsewhere (a bench Mac running several side by side) there is no limit.
+// One `valid run` at a time on a Windows (Jack, Dec 22) or Linux PC (Jack,
+// Jan 1): the appliance has the resources for one, and a second one makes both
+// drop frames. On a Mac (a bench running several side by side) there is no
+// limit. On Linux a container with a network of its own counts as another PC.
 #pragma once
 
 namespace valid {
@@ -20,7 +21,8 @@ public:
     bool taken() const { return taken_; }
 
 private:
-    void* handle_ = nullptr;
+    void* handle_ = nullptr;   // Windows
+    int fd_ = -1;              // Linux
     bool taken_ = false;
 };
 

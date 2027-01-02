@@ -43,16 +43,22 @@ if [ -n "$remove" ]; then
     exit 0
 fi
 
+# The service has a user of its own. Where a person signs in as `valid`, it must
+# not be that account: it can use sudo and read the home folder.
+user=valid
+uid=$(id -u valid 2>/dev/null || true)
+[ -z "$uid" ] || [ "$uid" -lt 1000 ] || user=valid-service
+
 # Everything that can be wrong is checked before anything is changed.
 [ -f "$binary" ] || die "no program at $binary: build it first (INSTALL.md), or give --binary"
 "$binary" version >/dev/null || die "$binary does not run on this machine"
 [ -z "$config" ] || [ -f "$config" ] || die "no configuration at $config"
 [ -n "$config" ] || [ -f "$dir/config/valid.json" ] || die "the first install needs --config <file.json>"
 
-getent passwd valid >/dev/null || useradd --system --user-group --home-dir "$dir" --no-create-home --shell /usr/sbin/nologin valid
+getent passwd "$user" >/dev/null || useradd --system --user-group --home-dir "$dir" --no-create-home --shell /usr/sbin/nologin "$user"
 install -d "$dir" "$dir/docs"
 # The page's settings are saved beside the configuration, so VALID writes there.
-install -d -o valid -g valid "$dir/config" "$dir/logs" "$dir/fonts"
+install -d -o "$user" -g "$user" "$dir/config" "$dir/logs" "$dir/fonts"
 rm -rf "$dir/docs/profiles.new"
 cp -r "$repo/docs/profiles" "$dir/docs/profiles.new"
 chmod -R u=rwX,go=rX "$dir/docs/profiles.new"
@@ -60,7 +66,7 @@ rm -rf "$dir/docs/profiles"
 mv "$dir/docs/profiles.new" "$dir/docs/profiles"
 if [ -n "$config" ] && ! [ "$config" -ef "$dir/config/valid.json" ]; then
     # Copied first: it can be valid.json.previous itself.
-    install -o valid -g valid -m 640 "$config" "$dir/config/valid.json.new"
+    install -o "$user" -g "$user" -m 640 "$config" "$dir/config/valid.json.new"
     [ ! -f "$dir/config/valid.json" ] || mv "$dir/config/valid.json" "$dir/config/valid.json.previous"
     mv "$dir/config/valid.json.new" "$dir/config/valid.json"
 fi
@@ -68,13 +74,16 @@ fi
 install -m 755 "$binary" "$dir/valid.new"
 [ ! -f "$dir/valid" ] || cmp -s "$dir/valid" "$dir/valid.new" || mv "$dir/valid" "$dir/valid.previous"
 mv "$dir/valid.new" "$dir/valid"
-install -m 644 "$here/valid.service" "$unit"
+sed "s/^\(User\|Group\)=valid$/\1=$user/" "$here/valid.service" > "$unit.new"
+chmod 644 "$unit.new"
+mv "$unit.new" "$unit"
 # The network card needs memory of its own, and its ports. Left in place once there: the
 # page can name the ports too.
 if [ -n "$("$dir/valid" card-ports --config "$dir/config/valid.json" 2>/dev/null || true)" ]; then
     install -d "$dir/card" "$unit.d"
     install -m 755 "$here/card/ports.sh" "$dir/card/ports.sh"
-    install -m 644 "$here/card/card.conf" "$unit.d/card.conf"
+    sed "s/=valid$/=$user/" "$here/card/card.conf" > "$unit.d/card.conf"
+    chmod 644 "$unit.d/card.conf"
 fi
 
 # Ubuntu Desktop can suspend a PC nobody is signed in to.

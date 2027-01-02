@@ -396,11 +396,24 @@ source::Unit NetSource::next() {
             }
             rx_.true_time(by_ptp_ ? std::optional(clock.to_utc(now) - now) : std::nullopt);
         }
+        const long long pictures = rx_.counts().pictures, replaced = port_->stamps_replaced();
         if (!port_->feed(rx_)) {
             ended_ = true;
             rx_.finish();
         }
+        // One thing at a time is fed: what was replaced then is the picture's, if one came.
+        double unusable_s = 0;
+        const bool picture = rx_.counts().pictures != pictures;
+        if (picture && port_->stamps_replaced() != replaced) {
+            const std::int64_t now = utc::system_ns();
+            if (!unusable_from_ns_) unusable_from_ns_ = now;
+            unusable_s = static_cast<double>(now - unusable_from_ns_) * 1e-9;
+        } else if (picture) {
+            unusable_from_ns_ = 0;
+        }
         std::lock_guard<std::mutex> lk(m_);
+        if (picture) stamps_unusable_s_ = unusable_s;
+        stamps_moved_us_ = rx_.stamps().stamps_moved_us();
         counts_ = rx_.counts();
         transport_ = rx_.transport();
         paths_ = port_->paths();
@@ -434,6 +447,16 @@ std::optional<Paths> NetSource::paths() const {
 long long NetSource::stamps_replaced() const {
     std::lock_guard<std::mutex> lk(m_);
     return stamps_replaced_;
+}
+
+double NetSource::stamps_unusable_s() const {
+    std::lock_guard<std::mutex> lk(m_);
+    return stamps_unusable_s_;
+}
+
+double NetSource::stamps_moved_us() const {
+    std::lock_guard<std::mutex> lk(m_);
+    return stamps_moved_us_;
 }
 
 std::vector<std::string> NetSource::take_events() const {

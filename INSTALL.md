@@ -69,6 +69,12 @@ pip install numpy scipy
 python python_deprecated/tests/export_vectors.py     # -> build/vectors
 ```
 
+With the reference clip in `media/`, the export needs ffmpeg 6.1.1, Ubuntu
+24.04's own package, and refuses any other version: from version 8 on, ffmpeg
+alters the picture and moves the Python reference (docs/FINDINGS.md, 6.25).
+Only this export is bound to a version. `valid` reads the clip the same with
+6.1.1 and 9.0.2.
+
 Then:
 
 ```sh
@@ -119,6 +125,12 @@ Relative paths in the configuration are relative to `/opt/valid/config`, so
 the examples. To try it without a card:
 `--config config/valid.st2110-loop.example.json`.
 
+Only one `valid run` can run at a time on a PC, whoever starts it. While the
+service runs, one started by hand says so and exits with code 3; the service is
+not affected. To run one by hand, `sudo systemctl stop valid` first and
+`sudo systemctl start valid` afterwards. A service started while the other copy
+still runs tries again every 5 s, and takes over once that copy ends.
+
 | | |
 |---|---|
 | Stop it on purpose (until the next boot) | `sudo systemctl stop valid` |
@@ -132,6 +144,8 @@ the examples. To try it without a card:
   limit on the number of times.
 - It does not wait for the network, the time server, an NMOS registry or a
   card: the page is there at once, and VALID tries the others again itself.
+- On a PC where somebody signs in as `valid`, the service's user is called
+  `valid-service` instead, so that VALID doesn't run with that person's rights.
 - The installer turns off suspend and hibernate, because Ubuntu Desktop can suspend a
   PC that nobody is signed in to. It also keeps Ubuntu's automatic
   updates from restarting VALID when they replace a library; the next start of

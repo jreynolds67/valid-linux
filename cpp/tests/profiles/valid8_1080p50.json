@@ -115,7 +115,7 @@
     "video_cycle_period_s": 4.0,
     "flash_width_frames": 5.84,
     "flash_depth_ratio": 0.1234,
-    "event_hand_angle_deg_eccentric": -90.7367,
+    "event_hand_angle_deg_eccentric": -90.7323,
     "event_hand_angle_note": "The 720p59.94 eccentric-model calibration: a prediction at 50 Hz. The live reader learns the angle from the flash. Recalibrate from a 50 Hz capture before setting verified.",
     "polar_band_fraction": [
       0.908,

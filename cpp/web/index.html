@@ -561,9 +561,20 @@
           display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .8em;
           font: 600 28px system-ui, -apple-system, sans-serif; letter-spacing: .02em; }
   #boot[hidden] { display: none; }
-  #boot .sub { font-size: 15px; font-weight: 400; font-variant-numeric: tabular-nums; color: #8b949e; }
+  #boot.ready { opacity: 0; transition: opacity .3s .35s; }   /* the full bar, then the page */
+  /* The dots take no room, so that the heading stays where it is. */
+  #boot .dots { position: absolute; }
   #boot .dots::after { content: ""; animation: boot-dots 1.5s steps(4) infinite; }
   @keyframes boot-dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
+  #boot-bar { width: min(440px, 80vw); height: 8px; box-sizing: border-box; margin-top: .2em; overflow: hidden;
+              border: 1px solid rgba(255,255,255,.25); border-radius: 4px; background: #06080c; }
+  #boot-fill { width: 0; height: 100%; background: #e6edf3; transition: width .4s ease-out; }
+  /* Always the height of its lines: nothing above it moves as they come. */
+  #boot-log { width: min(440px, 80vw); height: 7.5em; margin: 0; padding: 0; list-style: none; overflow: hidden;
+              font-size: 13px; font-weight: 400; line-height: 1.5em; letter-spacing: 0; color: #8b949e; }
+  #boot-log li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #boot-log li:last-child { color: #e6edf3; }
+  #boot-log .when { margin-right: .9em; font-variant-numeric: tabular-nums; }
   /* ==== One look for the whole page (Jack, Dec 17) ====
      Settings and the controls take the analyzer panels' style: near-black
      panel, thin light border, 4 px corners, white text, headings in small
@@ -637,7 +648,9 @@
 </style>
 </head>
 <body>
-<div id="boot"><div>VALID system is booting<span class="dots"></span></div><div class="sub" id="boot-sub">Connecting</div></div>
+<div id="boot"><div>VALID system is booting<span class="dots"></span></div>
+  <div id="boot-bar" role="progressbar" aria-label="Start" aria-valuemin="0" aria-valuemax="100"><div id="boot-fill"></div></div>
+  <ul id="boot-log"><li>Connecting</li></ul></div>
 <main class="stage-wrap">
   <!-- Full-picture layout: the picture fills the stage and the readings
        sit over its lower edge, like a broadcast test-signal monitor. Full
@@ -653,6 +666,7 @@
 <div id="b-stale" class="banner bad"></div>
 <div id="b-output" class="banner bad"></div>
 <div id="b-raster" class="banner bad"></div>
+<div id="b-latency" class="banner bad"></div>
 <div id="b-refused" class="banner bad"></div>
 <div id="b-override" class="banner bad">Profile mismatch OVERRIDDEN by configuration — readings are not trustworthy.</div>
     </div>
@@ -1182,15 +1196,48 @@ function render(s) {
   draw(s);
 }
 
+// The booting screen: how far the start is, and the last lines of what
+// happened. Both come from the analyzer; nothing here moves by itself. When
+// the start is done the bar is shown full for a moment.
+const BOOT_LINES = 5;
+let bootEnd = 0;
+function drawBoot(s) {
+  const el = $("boot"), on = !stopped && !!(s.calibrating || s.booting);
+  const fill = (part) => {
+    $("boot-fill").style.width = 100 * part + "%";
+    $("boot-bar").setAttribute("aria-valuenow", Math.round(100 * part));
+  };
+  if (on) {
+    clearTimeout(bootEnd); bootEnd = 0;
+    el.classList.remove("ready");
+    el.hidden = false;
+    if (!s.boot) return;
+    fill(s.boot.fraction);
+    $("boot-log").replaceChildren(...s.boot.log.slice(-BOOT_LINES).map((e) => {
+      const li = document.createElement("li"), w = document.createElement("span");
+      w.className = "when"; w.textContent = e.t.slice(11, 19);
+      li.append(w, e.text);
+      return li;
+    }));
+  } else if (!el.hidden && !bootEnd) {
+    const began = parseFloat($("boot-fill").style.width) > 0;
+    if (stopped || s.error || !s.state || !began) { el.hidden = true; return; }   // an error, or a page opened later
+    fill(1);
+    el.classList.add("ready");
+    bootEnd = setTimeout(() => { el.hidden = true; bootEnd = 0; }, 700);
+  } else if (bootEnd && (stopped || s.error)) {
+    clearTimeout(bootEnd); bootEnd = 0;
+    el.hidden = true;
+  }
+}
+
 // One status on screen. Anything it lacks (all of it, before the analyzer's
 // first status or after clearReadings()) shows as a placeholder.
 function draw(s) {
   last = s;
   // Boot screen until the analyzer is ready (an ERROR/REFUSED state shows
   // the page, so its banner can be read).
-  $("boot").hidden = stopped || (!s.calibrating && !s.booting);
-  if (s.booting) $("boot-sub").textContent = s.booting;
-  else if (s.calibrating) $("boot-sub").textContent = "Calibrating";
+  drawBoot(s);
   $("b-refused").textContent = s.error || "";   // why there is no input, or why it stopped
   $("b-refused").classList.toggle("show", !!s.error);
   const out = s.output || {};
@@ -1203,6 +1250,16 @@ function draw(s) {
   $("b-raster").textContent = odd.map(v => `Input ${v.input} receives ${v.picture_format}, but it is set to ${v.format}. ` +
     "Route the source to this input again.").join(" ");
   $("b-raster").classList.toggle("show", odd.length > 0);
+  // What speaks against Latency; inputs with the same reason share a line. The score stays as it is.
+  const why = new Map();
+  for (const v of ((s.video_timing || {}).inputs) || [])
+    if (v.latency_alert) why.set(v.latency_alert, [...(why.get(v.latency_alert) || []), v.input]);
+  $("b-latency").replaceChildren(...[...why].map(([text, on]) => {
+    const line = document.createElement("div");
+    line.textContent = `Input${on.length > 1 ? "s" : ""} ${new Intl.ListFormat("en").format(on.map(String))}: Latency unreliable. ${text}`;
+    return line;
+  }));
+  $("b-latency").classList.toggle("show", why.size > 0);
   const st = stopped ? "STOPPED" : s.state || "–";
   const pill = $("state");
   pill.textContent = st.replace(/_/g, " ");
@@ -1481,6 +1538,7 @@ function videoTiming(s) {
     const lm = /^(\S+)(?: (.*))?$/.exec(lt || "");
     const lines = [];
     if (v) {
+      if (v.latency_alert) lines.push(`Unreliable: ${v.latency_alert}`);
       if (v.clocks_disagree) lines.push(`The two clocks disagree: the picture seems to arrive ${(-v.latency_ms).toFixed(1)} ms before it was sent`);
       else if (v.latency_ms <= -0.5) lines.push(`Shown as 0: the picture seems to arrive ${(-v.latency_ms).toFixed(2)} ms before it was sent, a small timing error`);
       lines.push(v.latency_ms != null ? `${Math.max(0, v.latency_ms).toFixed(2)} ms over the last ${v.n} cycles` : v.picture_format ? "No reading: the picture is not in this input's format" : "No reading: needs a QR code with a usable time");
@@ -1489,7 +1547,7 @@ function videoTiming(s) {
       const ours = ntp.from === "ptp" ? "PTP" : ntp.from === "ptp_held" ? "PTP lost, going on from it" : ntp.synced ? "NTP " + ntp.ntp_server : "NTP not synced";
       lines.push(`Our clock: ${ours}, ${v.our_score}/5`);
     }
-    withUnit(tipOn(cell(tr, "", "vt-time" + (ldim ? " dim" : v && v.clocks_disagree ? " warn" : "")), "vt_latency", v ? lines.join("\n") : "No input"),
+    withUnit(tipOn(cell(tr, "", "vt-time" + (ldim ? " dim" : v && (v.clocks_disagree || v.latency_alert) ? " warn" : "")), "vt_latency", v ? lines.join("\n") : "No input"),
              lm ? lm[1] : "", lm ? lm[2] : "");
     body.append(tr);
   }
@@ -3568,7 +3626,8 @@ const TIPS = {
   vt_content: ["Content", `How much later this input's picture is than the reference input's when both show the same source. It reads 0.0 ms when both paths have the same delay, and can measure up to ±2 s. The reference always reads 0.0.
     Each extra frame sync, scaler or switcher in one path usually adds a frame or more, which is 16.7 ms at 59.94.`],
   vt_latency: ["Latency", `How long the picture took to get here from the generator, using the time in its QR code. Looped straight back it is near 0. Each video device in between adds to it, often by a frame.
-    The (n/5) is how far to trust it, set by the worse of the two clocks: 5 is PTP, 4 a good local NTP server and 2 typical internet NTP. The analyzer uses PTP when its network card is locked to it, and NTP otherwise. Latency never shows less than 0. If the clocks disagree so far that the picture seems to arrive more than 2 ms before it was sent, it shows 0 in amber with (0/5).`],
+    The (n/5) is how far to trust it, set by the worse of the two clocks: 5 is PTP, 4 a good local NTP server and 2 typical internet NTP. The analyzer uses PTP when its network card is locked to it, and NTP otherwise. Latency never shows less than 0. If the clocks disagree so far that the picture seems to arrive more than 2 ms before it was sent, it shows 0 in amber with (0/5).
+    Amber with a red banner means the analyzer has found a fault that makes Latency wrong, such as PTP and the time server disagreeing. The banner says which. The score doesn’t count such faults, so it can still be 5/5.`],
   // Status & Controls
   sc: ["Status & Controls", `What the analyzer is receiving and how it is timed, with the controls for listening, Settings and full screen below. A yellow UNCAL or red OFFSETS ACTIVE badge here means the readings need care.`],
   input: ["Input", `The format being received and where it comes from: the network, a file or the built-in generator. The format follows the source's output, and the source is chosen in the analyzer's config file.`],

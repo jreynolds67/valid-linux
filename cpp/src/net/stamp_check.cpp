@@ -30,6 +30,7 @@ void StampCheck::reset() {
     from_ns_ = 0;
     least_ = {};
     tracks_ = {};
+    stamps_moved_us_ = 0;
 }
 
 void StampCheck::absolute(bool on) {
@@ -119,6 +120,7 @@ void StampCheck::say(const std::vector<int>& who) {
         t.drifts = d;
     }
     const double hand = moved(HandSound) != 0 ? moved(HandSound) : moved(HandPicture), sound = moved(Sound), picture = moved(Picture), apart = moved(Apart);
+    stamps_moved_us_ -= moved(HandPicture);
     char b[320];
     char by[80];
     const auto amount = [&](double us) {

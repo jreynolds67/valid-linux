@@ -16,6 +16,7 @@
 
 #include "valid/ingest.hpp"
 #include "valid/json.hpp"
+#include "valid/boot.hpp"
 #include "valid/log_writer.hpp"
 #include "valid/profile.hpp"
 #include "valid/raster_check.hpp"
@@ -364,6 +365,8 @@ Config load_config(const std::string& path) {
             if (!(*to > 0)) throw std::runtime_error(where + "." + key + " must be a number > 0");
         }
     }
+    c.latency_alert_ms = network ? network->number("latency_alert_ms").value_or(c.latency_alert_ms) : c.latency_alert_ms;
+    if (!(c.latency_alert_ms > 0)) throw std::runtime_error(path + ": network.latency_alert_ms must be a number > 0");
     net::StampSettings stamp_check;
     if (const auto* k = network ? network->find("stamp_check") : nullptr) {
         const std::string where = path + ": network.stamp_check";
@@ -555,7 +558,8 @@ void open_card(Config& cfg, std::function<void(const std::string&)> log) {
     for (auto& in : cfg.inputs) in.card = cfg.card;
 }
 
-std::unique_ptr<source::Source> open_source(const InputConfig& in, const std::atomic<bool>* stop) {
+std::unique_ptr<source::Source> open_source(const InputConfig& in, const std::atomic<bool>* stop,
+                                            const std::function<void(int, int)>& drawn) {
     if (in.type == "file") {
         source::FileOptions o;
         o.path = in.path;
@@ -583,6 +587,7 @@ std::unique_ptr<source::Source> open_source(const InputConfig& in, const std::at
     }
     if (in.type == "generator" || in.type == "st2110") {
         gen::LoopbackOptions o;
+        o.drawn = drawn;
         o.realtime = in.realtime;
         o.max_frames = in.generator_max_frames;
         o.stop = stop;
@@ -606,10 +611,11 @@ std::unique_ptr<source::Source> open_source(const Config& cfg, const std::atomic
     return open_source(cfg.inputs.front(), stop);
 }
 
-std::unique_ptr<playout::GeneratorOutput> open_output(const Config& cfg) {
+std::unique_ptr<playout::GeneratorOutput> open_output(const Config& cfg, const std::function<void(int, int)>& drawn) {
     timecode::set_process_jam(cfg.timecode_jam_min);
     if (!cfg.output_enabled) return nullptr;
     playout::PlayoutOptions o;
+    o.drawn = drawn;
     o.preroll_frames = cfg.output_preroll_frames;
     o.utc_now = [] { return utc::process_clock().now_ns(); };
     o.utc_quality = [] { return utc::quality(utc::process_clock().status()); };
@@ -700,6 +706,7 @@ struct Lane : Reading {
     std::unique_ptr<live::AutoReader> an;
     std::string other_raster;         // the picture is in this format, not in fmt; empty: it fits
     utc::Timeline input_utc;          // stream time on this machine's clock, see utc_of()
+    std::int64_t arrivals_from_ns = 0;   // pictures that arrived before this do not count for it
     std::unique_ptr<qrmon::Monitor> qr = std::make_unique<qrmon::Monitor>();
     double qr_from_s = -1e18;         // cycles from before this are another source's
     // The signal is gone, and what comes back can be another source: its
@@ -716,6 +723,9 @@ struct Lane : Reading {
     st2110::Status ip_now;
     std::string ip_why;
     std::string sound_refused;     // the last reason said
+    bool no_stamps_said = false;
+    latency::Alert latency_alert;
+    double alert_due_s = 0;
     int ip_channels = 0;
     std::chrono::steady_clock::time_point last_unit;
     std::deque<double> analysis_errors;
@@ -982,7 +992,7 @@ Summary run(const Config& cfg, source::Source& src, const std::vector<std::ostre
 }
 
 Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const std::vector<std::ostream*>& out,
-            const std::atomic<bool>& stop, web::Server* web, const playout::GeneratorOutput* output) {
+            const std::atomic<bool>& stop, web::Server* web, const playout::GeneratorOutput* output, boot::Progress* boot) {
     Summary sum;
     if (srcs.empty()) throw std::invalid_argument("service::run: no input");
     const bool multi = srcs.size() > 1;
@@ -1413,6 +1423,8 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
             }
             in.add("latency_ms", latency, 2).add("n", n).add("our_score", utc::score(ours))
                 .add("clocks_disagree", clocks_disagree);
+            if (l.latency_alert.text().empty()) in.add_null("latency_alert");
+            else in.add("latency_alert", l.latency_alert.text());
             if (quality) in.add("quality", *quality);
             else in.add_null("quality");
             if (p) in.add("source_score", utc::score(qrmon::source_quality(*p, ours)));
@@ -1451,7 +1463,12 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
             std::snprintf(b, sizeof b, "the network card's clock jumped (%lld times so far)", p.steps);
             event(t, b);
             card_steps = p.steps;
-            for (auto& lp : lanes) lp->input_utc.reset();   // arrivals stamped around then are off
+            // Arrivals stamped around then are off. Pictures from before it can still
+            // be waiting to be read: one of them would hold as the earliest for 10 s.
+            for (auto& lp : lanes) {
+                lp->input_utc.reset();
+                lp->arrivals_from_ns = utc::system_ns();
+            }
         }
         // Time stamps count TAI; a grandmaster that thinks otherwise of UTC is set up wrong.
         const auto tai = p.facts.tai_minus_utc_s;
@@ -1504,8 +1521,6 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         l.ip_channels = ci < cfg.inputs.size() && cfg.inputs[ci].type == "st2110" ? cfg.inputs[ci].net_channels : 0;
         l.ip_now = read_ip(l);
         if (l.ip_now.input == st2110::InputKind::Ip) lane_event(l, 0.0, "2110 input: " + l.ip_now.text);
-        if (const auto* n = dynamic_cast<const net::NetSource*>(l.src); n && (n->stamps() == net::Stamps::Software || n->stamps() == net::Stamps::Unknown))
-            lane_event(l, 0.0, "the network card does not stamp the packets' arrival: Latency is less exact");
     }
     std::vector<const source::Source*> ip_cards;
     for (const auto& l : lanes)
@@ -1515,10 +1530,47 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         const auto* n = dynamic_cast<const net::NetSource*>(l.src);
         if (!n) return;
         for (const auto& e : n->take_events()) lane_event(l, t, e);
+        // A card's port knows once the first packets are in.
+        if (!l.no_stamps_said && n->stamps() == net::Stamps::Software) {
+            lane_event(l, t, "the network card does not stamp the packets' arrival: Latency is less exact");
+            l.no_stamps_said = true;
+        }
         auto why = n->sound_refused();
         if (why == l.sound_refused) return;
         lane_event(l, t, why.empty() ? std::string("the sound that comes is used") : "the sound that comes is not used: " + why);
         l.sound_refused = std::move(why);
+    };
+    // What speaks against the input's Latency (valid/latency_alert.hpp). Only where
+    // there is one to speak of: a source whose code carries a time.
+    auto check_latency = [&](Lane& l, double t) {
+        const double now = static_cast<double>(utc::system_ns()) * 1e-9;
+        if (now < l.alert_due_s) return;
+        l.alert_due_s = now + 0.25;
+        std::string kind, text;
+        const auto now_utc = utc_of(l, t);
+        const auto* p = l.qr->primary();
+        if (!l.stalled && !l.ended && l.other_raster.empty() && p && p->time_usable() && now_utc) {
+            if (const auto* n = dynamic_cast<const net::NetSource*>(l.src))
+                text = latency::arrival_fault({n->stamps(), n->stamps_unusable_s(), 1e-3 * n->stamps_moved_us()}, cfg.latency_alert_ms);
+            if (!text.empty()) kind = "arrival";
+            // Our own generator's time is off by the same: its Latency is not.
+            if (const auto* card = clock.card(); text.empty() && card && !qrmon::is_ours(*p)) {
+                const auto state = card->state();
+                text = latency::clock_fault(clock.status(), &state, cfg.latency_alert_ms);
+                if (!text.empty()) kind = "clock";
+            }
+            if (text.empty())
+                if (const auto ms = l.qr->timing(*p, *now_utc).video_ms; ms && *ms < -kLatencySlackMs) {
+                    char b[160];
+                    std::snprintf(b, sizeof b, "The picture arrives %.1f ms before it was sent.", -*ms);
+                    text = b;
+                    kind = "early";
+                }
+        }
+        const bool had = !l.latency_alert.text().empty();
+        if (!l.latency_alert.update(kind, text, now)) return;
+        if (const auto& said = l.latency_alert.text(); !said.empty()) lane_event(l, t, "Latency unreliable: " + said);
+        else if (had) lane_event(l, t, "the Latency alert is over");
     };
     auto check_ip = [&](Lane& l, double t) {
         const auto r = ip_poller.take(l.src);
@@ -1682,6 +1734,32 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         }
         if (const auto log_error = log.error(); log_error.empty()) o.add_null("log_error");
         else o.add("log_error", log_error);
+        // The booting screen stays until there is a picture to show; an input
+        // with none (stalled) shows the page, which says so.
+        const bool waiting = with_events && boot && l.frames == 0 && !l.stalled && !l.ended;
+        if (waiting) {
+            boot->say(multi ? "Waiting for input " + std::to_string(l.index + 1) + "'s picture" : "Waiting for the picture");
+            o.add("booting", "Waiting for the picture");
+            if (!l.self_cal) o.add_raw("boot", boot->json());
+        }
+        if (with_events && boot && l.self_cal) {   // from what this status shows anyway
+            boot::Reader r;
+            r.picture = l.frames > 0;
+            r.clock = s.geometry.has_value();
+            r.hand = s.state == live::State::Running;
+            r.channels = static_cast<int>(s.channels.size());
+            for (const auto& c : s.channels) {
+                const bool locked = c.status == analysis::Status::Locked;
+                r.tones += c.f0_hz.has_value();
+                r.locked += locked;
+                r.read += locked ? boot::kToLock : static_cast<double>(std::min<long long>(c.n_total, boot::kToLock));
+                r.least_read = &c == &s.channels.front() ? c.n_total : std::min(r.least_read, c.n_total);
+            }
+            r.cycles = static_cast<int>(l.self_cal_cycles.size());
+            r.cycles_needed = kSelfCalCycles;
+            boot::follow(*boot, r);
+            o.add_raw("boot", boot->json());
+        }
         if (with_events) {
             std::string ev = "[";
             for (const auto& [et, text] : recent) {
@@ -1876,7 +1954,7 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
                     ++sum.frames;
                     ++l.frames;
                     l.qr->push(u.frame, u.t_s);
-                    l.input_utc.observe(u.t_s, clock.paced_ns(owned.arrived_ns));
+                    if (owned.arrived_ns >= l.arrivals_from_ns) l.input_utc.observe(u.t_s, clock.paced_ns(owned.arrived_ns));
                     for (const auto& [et, text] : l.qr->take_events()) lane_event(l, et, text);
                     if (l.use_glass) glass_model_from_qr(l, u.t_s);
                     break;
@@ -1920,6 +1998,7 @@ Summary run(const Config& cfg, const std::vector<source::Source*>& srcs, const s
         check_clock(first.stream_t);
         check_ip(l, l.stream_t);
         check_sound(l, l.stream_t);
+        check_latency(l, l.stream_t);
         apply_controls();
         self_calibrate(l);
         timers(l, drain(l, done));

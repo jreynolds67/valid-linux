@@ -57,7 +57,7 @@ void usage() {
         "  --circle MODE          blits (default): the ring paints the 12 s BLITS map;\n"
         "                         glits: the ring paints the 4 s GLITS gaps; blank:\n"
         "                         plain comet; bounce: a small bouncing ball (no\n"
-        "                         ring, so no video timing); off: no circle\n"
+        "                         ring, only the flash is timed); off: no circle\n"
         "  --voice                spoken idents after the tone (MatchBox-style): group\n"
         "                         intros on all channels, then each channel's name,\n"
         "                         staggered in channel order within its group\n"
