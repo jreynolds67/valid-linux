@@ -21,6 +21,7 @@ namespace valid::video {
 inline constexpr int kAngularBins = 720;   // polar samples per frame
 inline constexpr int kPolarRadii = 24;     // radii averaged per bin
 inline constexpr int kFlashStrips = 512;   // parts of the inner disc the flash is timed in: half a row each, up to 1080 lines
+inline constexpr int kSurroundSectors = 36; // parts of the picture round the clock, 10 degrees each
 inline constexpr int kAcquireFrames = 240; // one 4 s cycle at 59.94
 inline constexpr int kBandFrames = 120;
 
@@ -146,13 +147,18 @@ public:
     // Flash metric: mean luma of the inner disc / mean of the surround
     // annulus (a ratio, so plant gain/lift cancels). Polar: kAngularBins
     // samples, each the mean over kPolarRadii radii.
+    // disc_out, when given: the mean luma of the inner disc alone.
     // strips_out, when given: kFlashStrips values that add up to the metric,
     // one for each row, left and right of the centre (packets carry less than half a row).
-    double extract(const Frame& f, std::span<float> polar_out, std::span<float> strips_out = {}) const;
+    // sectors_out, when given: the mean luma of each of kSurroundSectors parts
+    // of the annulus.
+    double extract(const Frame& f, std::span<float> polar_out, std::span<float> strips_out = {}, double* disc_out = nullptr,
+                   std::span<float> sectors_out = {}) const;
 
 private:
     std::vector<std::int32_t> polar_index_;   // [radius][bin] -> y*width+x
-    std::vector<std::int32_t> pie_index_, surround_index_;
+    std::vector<std::int32_t> pie_index_;
+    std::vector<std::int32_t> surround_index_[kSurroundSectors];
     std::vector<std::uint16_t> pie_strip_;    // the strip of each pie_index_
     int width_ = 0;
 };
@@ -160,6 +166,7 @@ private:
 struct FlashEvent {
     double vertex_frame, depth, width_frames;
     std::size_t first = 0, last = 0;  // the frames the vertex was taken from
+    bool from_disc = false;           // timed on the inner disc alone (detect_flashes)
 };
 
 // A window whose deepest dip is less than this part of its baseline has no
@@ -167,9 +174,31 @@ struct FlashEvent {
 // compression ripple reaches 0.0002.
 constexpr double kMinFlashDepth = 0.01;
 
-// Symmetric darkening pulses; vertex by centroid of the whole dip.
+// Pictures each side of one that give the level its flash dips from, and how
+// far that level may move round a flash, as a part of the flash's depth.
+constexpr std::size_t kFlashLevelFrames = 30;
+constexpr double kFlashSteady = 0.02;
+
+// Symmetric darkening pulses; vertex by centroid of the whole dip. The metric
+// is a ratio against the picture round the clock, so text that comes or goes
+// there shifts it: each picture's level is the median of those just round it,
+// and a flash with such a change near it is timed on the disc alone, or left
+// out where that is not steady either (FINDINGS 6.27).
+// disc, when given: the inner disc's own luma in the same pictures. The flash
+// darkens the disc itself, and its middle is at the same time in both: text
+// round the clock moves only the ratio, a change of brightness only the disc.
+constexpr double kFlashDiscPart = 0.5;     // of the ratio's dip, at least, in the disc itself
+constexpr double kFlashSameFrames = 0.02;  // between the two middles, at most; noise widens it
 std::vector<FlashEvent> detect_flashes(std::span<const double> metric,
-                                       double min_prominence = 0.25);
+                                       double min_prominence = 0.25,
+                                       std::span<const double> disc = {});
+
+// The level round the clock in each picture, from the sectors of the annulus
+// (frames x kSurroundSectors, FeatureExtractor::extract) that only change
+// together: one where something of its own moves, such as a running timecode, is
+// left out (FINDINGS 6.28). Empty where there is none to leave out, or where
+// too few stay (the whole picture changes): then the whole annulus is the level.
+std::vector<double> steady_surround(std::span<const float> sectors);
 
 // The vertex of a flash with damaged parts of the picture left out. An ST 2110
 // card can hand over a few rows from one or two pictures earlier (docs/
@@ -239,6 +268,10 @@ struct HandFit {
     double rate_deg_per_frame = 0;
     double rms_deg = 0;          // residual against the full model
     double eccentricity_deg = 0; // amplitude of the once-per-rev term
+    // How far the hand runs ahead of or behind the fitted line from one end of
+    // the window to the other: the cycle period given is not the hand's. 0
+    // where the window holds less than a turn, which cannot tell.
+    double slip_deg = 0;
     bool ok = false;
     // support_s > 0 only: the frames do not follow the fitted line (under
     // half within kHandGoodDeg of it): no clock hand in the picture, only

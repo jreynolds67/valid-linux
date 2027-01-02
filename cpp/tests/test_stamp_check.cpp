@@ -136,10 +136,12 @@ void card() {
         if (phase == 0 && t > 9) { CHECK(said.empty()); fault->ahead_ns = 3000000; phase = 1; }            // the card is set anew, and its reading says so
         if (phase == 1 && t > 11) { CHECK(said.empty() && utc::process_clock().card()->steps() == 1); phase = 2; }
         if (phase == 2 && t > 20) { CHECK(said.empty()); replaced_before = in.stamps_replaced(); wrong = -20000000; phase = 3; }   // only its stamps go wrong
-        if (phase == 3 && t > 24) { wrong = 40000000; phase = 4; }                                        // ahead of now
+        if (phase == 2 || phase == 3) CHECK(in.stamps_unusable_s() == 0);
+        if (phase == 3 && t > 24) { CHECK(std::fabs(in.stamps_moved_us() + 20000) < 2000); wrong = 40000000; phase = 4; }                                        // ahead of now
     }
     CHECK(said.size() == 1 && said[0].find("arrival stamps") != std::string::npos && said[0].find("earlier") != std::string::npos);
-    for (int i = 0; i < 100; ++i) in.next();
+    for (const auto until = utc::system_ns() + 2000000000; utc::system_ns() < until;) in.next();
+    CHECK(in.stamps_unusable_s() > 1.5 && in.stamps_unusable_s() < 3);
     std::printf("  card: pictures within %.3f ms of when they came, before the stamps went wrong or with them 20 ms back; %lld stamps replaced\n", worst, in.stamps_replaced() - replaced_before);
     CHECK(in.stamps_replaced() - replaced_before > 50 && worst < 60);
 }

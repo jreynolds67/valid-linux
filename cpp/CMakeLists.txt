@@ -55,6 +55,7 @@ add_library(valid_core
   src/source.cpp
   src/calibration.cpp
   src/service.cpp
+  src/boot.cpp
   src/network.cpp
   src/net/settings.cpp
   src/logfile.cpp
@@ -70,6 +71,7 @@ add_library(valid_core
   src/png.cpp
   src/meter.cpp
   src/raster_check.cpp
+  src/latency_alert.cpp
   src/blits.cpp
   src/glass.cpp
   src/auto_reader.cpp
@@ -255,6 +257,21 @@ foreach(case odd_channels lost_picture dropout_recovery tone_switch voice_idents
   add_test(NAME live_robust_${case} COMMAND test_live_robust "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles" ${case})
 endforeach()
 
+# Text and brightness that change round the clock, and a hand and a flash that
+# do not agree. One test per case.
+add_executable(test_text_near_clock tests/test_text_near_clock.cpp)
+target_link_libraries(test_text_near_clock PRIVATE valid_core valid_gen)
+foreach(case appears captions blinks seconds on_disc fade gain_step no_hand flicker disagree processed processed_flash timecode)
+  add_test(NAME text_near_clock_${case} COMMAND test_text_near_clock "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles" ${case})
+endforeach()
+
+# A picture off the centre, and a signal with a flash but no circle.
+add_executable(test_clock_place tests/test_clock_place.cpp)
+target_link_libraries(test_clock_place PRIVATE valid_core valid_gen)
+foreach(case small_move small_start far_start far_move no_circle)
+  add_test(NAME clock_place_${case} COMMAND test_clock_place "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles" ${case})
+endforeach()
+
 add_executable(test_live_early_left tests/test_live_early_left.cpp)
 target_link_libraries(test_live_early_left PRIVATE valid_core valid_gen)
 add_test(NAME live_early_left COMMAND test_live_early_left "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles")
@@ -360,6 +377,12 @@ target_link_libraries(test_stamp_check PRIVATE valid_net)
 add_test(NAME stamp_check COMMAND test_stamp_check)
 set_tests_properties(stamp_check PROPERTIES RUN_SERIAL TRUE)   # partly against the clock
 
+add_executable(test_latency_alert tests/test_latency_alert.cpp)
+target_link_libraries(test_latency_alert PRIVATE valid_core)
+add_test(NAME latency_alert COMMAND test_latency_alert)
+add_test(NAME latency_alert_service COMMAND test_latency_alert "${CMAKE_CURRENT_SOURCE_DIR}/../docs/profiles")
+set_tests_properties(latency_alert latency_alert_service PROPERTIES RUN_SERIAL TRUE)   # partly against the clock
+
 add_executable(test_net_service tests/test_net_service.cpp)
 target_link_libraries(test_net_service PRIVATE valid_core)
 add_test(NAME net_service COMMAND test_net_service "${CMAKE_CURRENT_SOURCE_DIR}/..")
@@ -408,6 +431,10 @@ add_test(NAME web COMMAND test_web)
 # Timing checks (preview rate, publish latency): a CPU-starved reader thread
 # misses frames the server rightly skips, so never share the CPU with other tests.
 set_tests_properties(web PROPERTIES RUN_SERIAL TRUE)
+
+add_executable(test_boot tests/test_boot.cpp)
+target_link_libraries(test_boot PRIVATE valid_core)
+add_test(NAME boot COMMAND test_boot)
 
 add_executable(test_single_instance tests/test_single_instance.cpp)
 target_link_libraries(test_single_instance PRIVATE valid_core)

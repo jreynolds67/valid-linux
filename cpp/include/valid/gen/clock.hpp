@@ -30,8 +30,7 @@
 //   Blank  -- plain comet rotation, a neutral band;
 //   Bounce -- no ring: a small circle bouncing round the picture, for
 //             freeze-frame checks. Its path repeats every cycle.
-// The analyzer times the hand, so it reads video A/V only in Blits, Glits
-// and Blank.
+// The analyzer reads Off and Bounce from the flash alone, without the hand.
 #pragma once
 
 #include <cstdint>

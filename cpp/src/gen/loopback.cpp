@@ -111,7 +111,8 @@ static bool same_patches(const LoopbackSource::Engine& prev, const LoopbackSourc
 }
 
 std::shared_ptr<LoopbackSource::Engine> LoopbackSource::build(const GeneratorConfig& cfg,
-                                                             const std::shared_ptr<const Engine>& prev) {
+                                                             const std::shared_ptr<const Engine>& prev,
+                                                             const std::function<void(int, int)>& drawn) {
     auto e = std::make_shared<Engine>(cfg);
     const Generator& g = e->gen;
     const int W = g.format().width, H = g.format().height;
@@ -153,11 +154,12 @@ std::shared_ptr<LoopbackSource::Engine> LoopbackSource::build(const GeneratorCon
     // from the analysis.
     const unsigned n_threads = std::clamp(std::thread::hardware_concurrency(), 1u, prev ? kLiveBuildThreads : 8u);
     std::vector<std::thread> pool;
-    std::atomic<int> next{0};
+    std::atomic<int> next{0}, done{0};
     for (unsigned t = 0; t < n_threads; ++t)
-        pool.emplace_back([&] {
+        pool.emplace_back([&, t] {
             if (prev) this_thread_can_wait();
-            for (int p; (p = next.fetch_add(1)) < S;) {
+            for (int p; (p = next.fetch_add(1)) < S; done.fetch_add(1)) {
+                if (drawn && t == 0) drawn(done.load(), S);   // one thread speaks for all
                 // Stream frame whose ring phase is p.
                 const Frame f = g.video_frame(cfg.lead_in_frames + p);
                 const auto cb = clk.box(g.phase_of(cfg.lead_in_frames + p));
@@ -201,7 +203,7 @@ LoopbackSource::LoopbackSource(const GeneratorConfig& cfg, LoopbackOptions opt)
     : opt_(opt), requested_(cfg), on_air_(cfg) {
     if (cfg.format.interlaced)
         throw std::invalid_argument(cfg.format.name + " needs an st2110 output: the in-app loopback is progressive only");
-    active_ = build(cfg);
+    active_ = build(cfg, nullptr, opt_.drawn);
     const auto& f = active_->gen.format();
     fmt_.width = f.width;
     fmt_.height = f.height;
@@ -218,7 +220,7 @@ LoopbackSource::LoopbackSource(const GeneratorConfig& cfg, LoopbackOptions opt)
     last_built_ = active_;
     if (!opt_.utc_now) opt_.utc_now = utc::system_ns;
     if (!opt_.utc_quality) opt_.utc_quality = [] { return utc::Quality{}; };
-    qr_ = std::make_unique<QrBeacon>(active_->gen.format(), cfg.lead_in_frames);
+    qr_ = std::make_unique<QrBeacon>(active_->gen.format(), cfg.lead_in_frames, opt_.qr_device_id.value_or(qr_host_device_id()));
     utc_frame0_ = opt_.utc_now();
     const auto qb = qr_->box();
     qr_box_ = {qb.x0, qb.x0 + qb.size, qb.y0, qb.y0 + qb.size};
@@ -346,9 +348,11 @@ void LoopbackSource::set_text(const std::string& font_path, const std::vector<Te
         std::lock_guard<std::mutex> lk(m_);
         c = requested_;
     }
+    const auto was = c;
     c.font_path = font_path;
     c.text = lines;
     c.default_idents = default_idents;
+    if (c.font_path == was.font_path && c.text == was.text && c.default_idents == was.default_idents) return;   // nothing to change
     request(c);
 }
 

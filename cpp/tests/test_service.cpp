@@ -226,12 +226,13 @@ struct Run {
     bool all_valid = true;
 };
 
-Run run_service(const fs::path& cfg_path, const std::atomic<bool>& stop, web::Server* web = nullptr) {
+Run run_service(const fs::path& cfg_path, const std::atomic<bool>& stop, web::Server* web = nullptr,
+                boot::Progress* boot = nullptr) {
     Run r;
     const auto cfg = service::load_config(cfg_path.string());
     std::ostringstream out;
     auto src = service::open_source(cfg, &stop);
-    r.sum = service::run(cfg, *src, {&out}, stop, web);
+    r.sum = service::run(cfg, std::vector<source::Source*>{src.get()}, {&out}, stop, web, nullptr, boot);
     std::istringstream in(out.str());
     for (std::string l; std::getline(in, l);) {
         try {
@@ -262,7 +263,9 @@ void test_loopback_end_to_end(const fs::path& root) {
     web::Server ws(wo);
     ws.add_note("generator offsets set (test)");  // as the generator editor does
     std::atomic<bool> no_stop{false};
-    const auto r = run_service(d / "loop.json", no_stop, &ws);
+    boot::Progress boot;
+    boot::plan_calibration(boot);
+    const auto r = run_service(d / "loop.json", no_stop, &ws, &boot);
     expect(r.all_valid && !r.lines.empty() && r.lines.front().string("type") == "start" &&
                r.lines.back().string("type") == "stop",
            "every line JSON; start first, stop last (" + std::to_string(r.lines.size()) + " lines)");
@@ -278,6 +281,8 @@ void test_loopback_end_to_end(const fs::path& root) {
         noted = noted || (l.string("type") == "event" && l.string("text") == "generator offsets set (test)");
     }
     expect(n >= 16 * 3 && uncal, "measurements on every channel, all UNCAL (" + std::to_string(n) + ")");
+    expect(boot.fraction() > 0.7 && boot.json().find("Calibrating, cycle") != std::string::npos,
+           "the booting screen followed the start to its calibration (" + std::to_string(boot.fraction()) + ")");
     expect(noted, "an operator note from another thread is logged as an event");
     const json::Value* last = nullptr;
     for (const auto& l : r.lines) if (l.string("type") == "status") last = &l;

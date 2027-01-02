@@ -57,6 +57,8 @@ void set_os_clock(std::int64_t (*now)());
 struct Sample {
     bool ok = false;
     std::string error;       // why not, when !ok
+    bool sent = false;       // the request went out
+    bool refused = false;    // the server answered "RATE": it is asked too often
     double offset_s = 0;     // server minus local
     double delay_s = 0;      // round trip, less the server's own time
     int stratum = 0;         // 1 = the server has a reference clock
@@ -66,6 +68,50 @@ struct Sample {
 // Asks `server` ("time.apple.com", "127.0.0.1:12345") once. Blocks for at
 // most timeout_s.
 Sample query(const std::string& server, double timeout_s = 1.0);
+
+// When to ask which time server. Times are seconds of any steady clock; the
+// caller sends the requests and says how each went.
+//   - The primary, and the fallback only in its place: once the primary has missed
+//     3 replies in a row, or at once when the caller has no good time to go on with.
+//   - Each on a schedule of its own. Every 5 s (NIST refuses clients that ask more
+//     often than every 4 s) until 8 replies are in, so that the shortest round trip
+//     among them is found soon; then every interval. The fallback starts that anew
+//     each time it is needed: its first reply can be a poor one.
+//   - A server that refuses (RATE) is left alone for 64 s, twice as long each time
+//     it does so again, and then asked every 16 s at first. ntpd answers again after
+//     17 s without a request, and goes on refusing one that retries every 6 s.
+//   - One that stays silent may be doing the same without saying so: after 3 misses
+//     it is asked less and less often, down to every interval, and every 16 s at
+//     first once it answers. At 5 s ntpd would soon be silent again.
+class Schedule {
+public:
+    enum class Reply { Good, Refused, Silent, NotSent };
+    enum Which { Primary = 0, Fallback = 1 };
+    explicit Schedule(double interval_s) : interval_s_(interval_s) {}
+    // From now on these; an empty fallback is none. A server that is known already
+    // and refused is still left alone.
+    void set_servers(const std::string& primary, const std::string& fallback, double now_s);
+    Which next() const;          // whom to ask next
+    double next_s() const { return servers_[next()].due_s; }   // and when
+    // That one was asked. `at_once`: a failure of the primary is reason enough for the fallback.
+    void replied(Which w, Reply r, bool at_once, double now_s);
+    bool on_fallback() const { return on_fallback_; }
+    // The fallback stands in, and answers.
+    bool fallback_works() const { return on_fallback_ && servers_[Fallback].good > 0 && servers_[Fallback].missed == 0; }
+
+private:
+    struct Server {
+        std::string name;
+        double due_s = 0;
+        double free_s = -1e18;       // not to be asked before this
+        int good = 0;                // replies since it is in use
+        int missed = 0, refused = 0; // in a row; refused: until 8 good ones
+        bool careful = false;        // it limits requests, or may: until 8 good ones
+    };
+    double interval_s_;
+    Server servers_[2];
+    bool on_fallback_ = false;
+};
 
 // What UTC is taken from now.
 enum class From { Os, Ntp, Ptp, PtpHeld };   // PtpHeld: PTP is lost, the counter goes on from it
@@ -77,7 +123,7 @@ struct Status {
     std::optional<double> ptp_minus_ntp_ms;   // both known: PTP's UTC less the time server's
     std::string server;          // the server in use; empty = NTP off, the operating system's time
     std::string primary, fallback;   // as configured
-    bool on_fallback = false;    // the primary failed its last query; the fallback answered
+    bool on_fallback = false;    // the time comes from the fallback
     bool synced = false;         // a good reply within the last 4 intervals
     double offset_ms = 0;        // correction being applied to system_ns(), now
     std::optional<double> counter_ppm;   // how fast this machine's counter runs against the server, once learned
@@ -96,7 +142,7 @@ inline constexpr const char* kDefaultNtpFallback = "time.google.com";
 struct ClockConfig {
     std::string ntp_server;      // the primary; empty = NTP off
     std::string fallback_server; // asked when the primary fails; empty = none
-    double interval_s = 64;      // between queries (every 5 s until 8 replies are in)
+    double interval_s = 64;      // between queries, once 8 replies are in (Schedule)
     double timeout_s = 1.0;
     double max_delay_ms = 250;   // replies with a longer round trip are not used
 };
@@ -171,7 +217,8 @@ private:
     std::optional<ptp::Fix> fix_;          // the last that PTP was locked at
     From from_ = From::Os;
     double hold_ppm_ = 0;
-    int primary_fails_ = 0;       // in a row
+    Schedule schedule_;
+    std::string errors_[2];       // the last failure of the primary and of the fallback
     Status status_;
     std::atomic<std::uint64_t> map_seq_{0};   // odd: being written
     std::atomic<std::int64_t> map_since_{0}, map_gained_{0}, map_offset_{0};

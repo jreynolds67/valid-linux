@@ -106,7 +106,8 @@ cmake --build build/cpp -j
 ctest --test-dir build/cpp --output-on-failure
 ```
 
-The tests need `ffmpeg` and `curl` on PATH. The full run takes about 10 minutes on a laptop, mostly the loopback, generator round trip and
+With the reference clip in `media/`, the vector export needs ffmpeg 6.1.1 (Ubuntu
+24.04's) and refuses another version. The tests need `ffmpeg` and `curl` on PATH. The full run takes about 10 minutes on a laptop, mostly the loopback, generator round trip and
 vector tests. Media tests skip without `media/`; CI runs the rest on Linux,
 shared out over several machines (`.github/workflows/ctest.yml`).
 
@@ -129,9 +130,9 @@ uncorrected rolling median and `offset_ms` is `raw_ms − K_cal`, or `null`
 (`"calibrated": false`, UNCAL) until the calibration store has an entry for
 this format *and* source class. A K_cal measured from a file is never
 applied to live capture. Exit codes: 0 ok, 1 error, 2 usage/config, 3 refused
-(no matching profile, or on Windows another copy is already running: one
-`valid run` at a time per PC, from any folder; `analyze` and `generate` are
-not limited).
+(no matching profile, or another copy is already running: one
+`valid run` at a time per Windows or Linux PC, from any folder and by any user;
+`analyze` and `generate` are not limited).
 
 A file input (`"type": "file"`) is decoded with ffmpeg (on PATH);
 `"realtime": true` paces it like a live feed and `"loop": true` replays it,
@@ -170,9 +171,10 @@ The rest, with their defaults:
 | `log.stdout`, `log.file` | true, none | Where the log goes. |
 | `log.retention_days`, `log.max_file_mb` | 30, 256 | When old logs are deleted (0: never) and when a file is closed early. See INSTALL. |
 | `clock.ntp_server`, `clock.fallback_server` | `time.nist.gov`, `time.google.com` | Time servers for Latency and the QR code; `""` turns one off. Servers saved on the page win. |
-| `clock.interval_s`, `clock.max_delay_ms` | 64, 250 | How often they are asked, and the slowest answer that is used. |
+| `clock.interval_s`, `clock.max_delay_ms` | 64, 250 | How often they are asked (every 5 s at first), and the slowest answer that is used. A server that says it is asked too often is left alone for 64 s or more, and the fallback stands in. |
 | `network.ptp.device` | none | The network card whose PTP clock UTC is taken from, ahead of the time servers. So far only `"sim"`, a simulated one. |
 | `network.ptp.poll_s`, `window_s`, `lock_ns`, `silent_s`, `steady_s`, `hold_ppm` | 0.25, 30, 1000, 5, 2, 1 | Limits for trusting the card's clock (`cpp/include/valid/ptp.hpp`). Provisional: not tried on a card yet. |
+| `network.latency_alert_ms` | 2 | Errors of Latency beyond this raise the alert on the page. Provisional: not tried on a card yet. |
 | `network.stamp_check.limit_us` | 0 | A move of the packets' timestamps by more than this is said in the log. 0: learned from how steady they are at first. |
 | `network.stamp_check.window_s`, `learn`, `times`, `least_card_us`, `least_us` | 1, 10, 4, 25, 500 | How that is learned (`cpp/include/valid/net/stamp_check.hpp`). Provisional too. |
 | `clock.timecode_jam_time` | "00:00" | Local time of day, `"HH:MM"`, at which the generator's timecode is set to the exact time; use that of the house timecode. One saved on the page (Settings › Clock) wins. |
@@ -351,6 +353,23 @@ growing margin of error until the time servers are the better source. `clock` in
 the status says which is in use (`from`: `ptp`, `ptp_held`, `ntp` or `os`), and
 the log says when it changes. So far this runs on a simulated PTP clock only.
 
+**Latency alert.** The (n/5) score goes by what the clocks say of themselves, so
+it can be 5/5 while Latency is wrong. When VALID knows of a fault, a red banner
+says so and Latency turns amber (`video_timing.inputs[].latency_alert` in the
+status, and an event in the log). The score does not change. It is raised when:
+
+- PTP and the time server are further apart than the server's own possible
+  error explains. A server on the local network shows errors of a few ms, one on
+  the internet only larger ones. One that shares its clock with the grandmaster
+  shows none;
+- the grandmaster gives another difference between PTP time and UTC than 37 s;
+- the card's arrival times are missing, impossible, or have shifted;
+- the picture seems to arrive more than 2 ms before it was sent.
+
+It needs a source whose QR code carries a time. For VALID's own generator the
+clock faults are left out, since both ends are off by the same. A source whose
+own clock is wrong is only noticed in the last case.
+
 **Packets.** A sound packet does not say how many channels it has. The input
 takes that from the sender's SDP, checks it against the packets' sizes and
 timestamps, and leaves sound out that does not fit, with the reason in the
@@ -414,8 +433,8 @@ generate --help` lists every option. It needs no card.
   - `bounce`: no ring; a small ball bounces round the picture for
     freeze-frame checks;
   - `off`: no circle. The epoch crosshair stays in every mode.
-  The reader times the hand, so it measures video in `blits`, `glits` and
-  `blank` only.
+  The reader times the flash and averages it with the hand. In `off` and
+  `bounce` there is no hand, and it reads the flash alone.
 - **Edge markers:** a 1 px white dashed line round the picture edge (60 on,
   60 off at 1080). On by default; `--no-edge-markers` / config
   `edge_markers: false` / the Settings checkbox turns it off.
@@ -472,7 +491,8 @@ includes the capture path's own A/V offset until that is calibrated. The
 built-in generator calibrates itself at start: its offsets go to 0, the
 reader measures three locked cycles of the live stream, and their median is
 the path's K_cal (about 20 s). Until then the page shows "VALID system is
-booting" and offset/tone changes are refused (HTTP 409); the configured
+booting", with a bar that moves as each part of the start is done and the last
+few lines of what happened, and offset/tone changes are refused (HTTP 409); the configured
 offsets go back on air afterwards.
 
 **Live preview.** The picture the analyzer is measuring (4:2:0 color, 1280 px

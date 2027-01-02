@@ -4,7 +4,7 @@ name: linux-service
 
 on:
   pull_request:
-    paths: ["deploy/linux/**", "cpp/app/main.cpp", ".github/workflows/linux-service.yml"]
+    paths: ["deploy/linux/**", "cpp/app/main.cpp", "cpp/src/single_instance.cpp", ".github/workflows/linux-service.yml"]
   workflow_dispatch:
 
 permissions:
